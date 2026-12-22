@@ -31,7 +31,6 @@ import android.os.Looper
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -121,7 +120,6 @@ class EgyDeadProvider : MainAPI() {
         val activity = CommonActivity.activity ?: return@withContext null
         return@withContext suspendCancellableCoroutine { cont ->
             val finished = AtomicBoolean(false)
-            val pageLoaded = AtomicBoolean(false)
             val webView = WebView(activity).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
@@ -137,17 +135,6 @@ class EgyDeadProvider : MainAPI() {
                     solverBridgeHandler?.invoke(html)
                 }
             }, "EgyDeadBridge")
-            webView.webViewClient = object : WebViewClient() {
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    super.onPageFinished(view, url)
-                    view?.evaluateJavascript("(function(){try{return document.title}catch(e){return ''}})()") { value ->
-                        val title = decodeJsString(value) ?: ""
-                        if (!title.contains("Just a moment", ignoreCase = true)) {
-                            pageLoaded.set(true)
-                        }
-                    }
-                }
-            }
 
             val dialog = Dialog(activity)
             val layout = LinearLayout(activity).apply {
@@ -229,7 +216,8 @@ class EgyDeadProvider : MainAPI() {
             val poll = object : Runnable {
                 override fun run() {
                     if (finished.get()) return
-                    if (pageLoaded.get() && hasCfClearance()) {
+                    if (hasCfClearance()) {
+                        // Give the page a moment to finish writing all CF cookies.
                         handler.postDelayed({ finishSuccess() }, 1500)
                     } else {
                         handler.postDelayed(this, 1000)
@@ -251,15 +239,6 @@ class EgyDeadProvider : MainAPI() {
             webView.loadUrl(mainUrl)
             dialog.show()
             handler.postDelayed(poll, 1000)
-        }
-    }
-
-    private fun decodeJsString(raw: String?): String? {
-        if (raw == null || raw == "null") return null
-        return try {
-            org.json.JSONArray("[$raw]").getString(0)
-        } catch (_: Throwable) {
-            raw
         }
     }
 
