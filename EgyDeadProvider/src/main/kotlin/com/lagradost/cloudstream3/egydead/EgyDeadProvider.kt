@@ -10,7 +10,6 @@ import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.cloudstream3.DubStatus
-import com.lagradost.cloudstream3.network.WebViewResolver
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -31,6 +30,7 @@ import android.os.Looper
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -52,11 +52,8 @@ class EgyDeadProvider : MainAPI() {
     override val loadTimeoutMs: Long? = 10 * 60 * 1000
     override val loadLinksTimeoutMs: Long? = 10 * 60 * 1000
 
-    // Cloudflare binds cf_clearance to the User-Agent, so the WebView that solves the
-    // challenge and every HTTP request must use exactly the same UA.
-    private val solveUserAgent =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
-
+    // Cloudflare binds cf_clearance to the browser, so the WebView must present its own
+    // consistent fingerprint - no User-Agent spoofing.
     private val manualSolveMutex = Mutex()
     private var lastManualSolveCancel = 0L
 
@@ -106,7 +103,6 @@ class EgyDeadProvider : MainAPI() {
         manualSolveMutex.withLock {
             solverWebView?.let { if (hasCfClearance()) return it }
             if (System.currentTimeMillis() - lastManualSolveCancel < 120_000L) return null
-            WebViewResolver.webViewUserAgent = solveUserAgent
             val wv = showManualSolveDialog()
             if (wv == null) {
                 lastManualSolveCancel = System.currentTimeMillis()
@@ -124,10 +120,17 @@ class EgyDeadProvider : MainAPI() {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.databaseEnabled = true
-                settings.userAgentString = solveUserAgent
                 settings.mediaPlaybackRequiresUserGesture = false
                 CookieManager.getInstance().setAcceptCookie(true)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            }
+            webView.webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    view?.evaluateJavascript("(function(){try{return document.title}catch(e){return ''}})()") { value ->
+                        println("EgyDead WV: page finished url=$url title=$value")
+                    }
+                }
             }
             webView.addJavascriptInterface(object {
                 @android.webkit.JavascriptInterface
@@ -257,6 +260,7 @@ class EgyDeadProvider : MainAPI() {
                         if (!finished.compareAndSet(false, true)) return
                         handler.removeCallbacksAndMessages(null)
                         solverBridgeHandler = null
+                        println("EgyDead fetch: url=$url len=${result?.length ?: -1}")
                         if (cont.isActive) cont.resume(result)
                     }
                     solverBridgeHandler = { html -> handler.post { finish(html) } }
