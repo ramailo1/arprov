@@ -31,6 +31,7 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.WebResourceRequest
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -129,6 +130,22 @@ class EgyDeadProvider : MainAPI() {
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             }
             webView.webViewClient = object : WebViewClient() {
+                @Deprecated("Deprecated in Java")
+                override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                    if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+                        view?.loadUrl(url)
+                    }
+                    return true
+                }
+
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    val u = request?.url?.toString()
+                    if (u != null && (u.startsWith("http://") || u.startsWith("https://"))) {
+                        view?.loadUrl(u)
+                    }
+                    return true
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     view?.evaluateJavascript("(function(){try{return document.title}catch(e){return ''}})()") { value ->
