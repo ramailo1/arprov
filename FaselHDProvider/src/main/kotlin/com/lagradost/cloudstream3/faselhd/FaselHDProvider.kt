@@ -737,6 +737,25 @@ class FaselHDProvider : MainAPI() {
                 return@runCatching plainDoc
             }
 
+            // If Cloudflare clearance was already solved earlier in this session, the cookie
+            // request can succeed instantly - no need to pay the 60s WebView resolver again.
+            val hasCfCookie = runCatching {
+                android.webkit.CookieManager.getInstance().getCookie(mainUrl)?.contains("cf_clearance") == true
+            }.getOrDefault(false)
+            if (hasCfCookie) {
+                try {
+                    val cfOnly = app.get(url, headers = finalHeaders, timeout = 30, interceptor = cfKiller)
+                    val cfOnlyDoc = cfOnly.document
+                    if (cfOnly.isSuccessful && !isBlocked(cfOnlyDoc)) {
+                        println("FaselHD: CF cookie request successful for $url")
+                        return@runCatching cfOnlyDoc
+                    }
+                    println("FaselHD: CF cookie request blocked (${cfOnly.code}) for $url")
+                } catch (e: Exception) {
+                    println("FaselHD: CF cookie request threw exception: ${e.message}")
+                }
+            }
+
             println("FaselHD: Plain GET failed or blocked, trying WebViewResolver for $url")
             mutex.withLock {
                 try {
