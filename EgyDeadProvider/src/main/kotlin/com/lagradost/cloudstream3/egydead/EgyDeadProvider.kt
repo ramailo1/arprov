@@ -120,6 +120,7 @@ class EgyDeadProvider : MainAPI() {
         val activity = CommonActivity.activity ?: return@withContext null
         return@withContext suspendCancellableCoroutine { cont ->
             val finished = AtomicBoolean(false)
+            val pageLoaded = AtomicBoolean(false)
             val webView = WebView(activity).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
@@ -150,6 +151,10 @@ class EgyDeadProvider : MainAPI() {
                     super.onPageFinished(view, url)
                     view?.evaluateJavascript("(function(){try{return document.title}catch(e){return ''}})()") { value ->
                         println("EgyDead WV: page finished url=$url title=$value")
+                        val title = value?.trim('"') ?: ""
+                        if (title.isNotEmpty() && !title.contains("Just a moment", ignoreCase = true)) {
+                            pageLoaded.set(true)
+                        }
                     }
                 }
             }
@@ -240,8 +245,8 @@ class EgyDeadProvider : MainAPI() {
             val poll = object : Runnable {
                 override fun run() {
                     if (finished.get()) return
-                    if (hasCfClearance()) {
-                        // Give the page a moment to finish writing all CF cookies.
+                    if (pageLoaded.get() && hasCfClearance()) {
+                        // Real page loaded and clearance exists - the WebView session is usable.
                         handler.postDelayed({ finishSuccess() }, 1500)
                     } else {
                         handler.postDelayed(this, 1000)
@@ -277,10 +282,18 @@ class EgyDeadProvider : MainAPI() {
                 suspendCancellableCoroutine { cont ->
                     val finished = AtomicBoolean(false)
                     val handler = Handler(Looper.getMainLooper())
-                    fun finish(result: String?) {
+                    fun finish(rawResult: String?) {
                         if (!finished.compareAndSet(false, true)) return
                         handler.removeCallbacksAndMessages(null)
                         solverBridgeHandler = null
+                        val result = if (rawResult != null && rawResult.contains("Just a moment")) {
+                            // Session no longer cleared - drop the WebView so the next call re-verifies.
+                            val wv = solverWebView
+                            solverWebView = null
+                            runCatching { (wv?.parent as? ViewGroup)?.removeView(wv) }
+                            runCatching { wv?.destroy() }
+                            null
+                        } else rawResult
                         println("EgyDead fetch: url=$url len=${result?.length ?: -1}")
                         if (cont.isActive) cont.resume(result)
                     }
