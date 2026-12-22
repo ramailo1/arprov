@@ -52,8 +52,11 @@ class EgyDeadProvider : MainAPI() {
     override val loadTimeoutMs: Long? = 10 * 60 * 1000
     override val loadLinksTimeoutMs: Long? = 10 * 60 * 1000
 
-    // Cloudflare binds cf_clearance to the browser, so the WebView must present its own
-    // consistent fingerprint - no User-Agent spoofing.
+    // The WebView renders Cloudflare's challenge reliably with a desktop Chrome UA
+    // (verified in-app); with the native WebView UA the challenge page stays blank.
+    private val solveUserAgent =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
+
     private val manualSolveMutex = Mutex()
     private var lastManualSolveCancel = 0L
 
@@ -120,6 +123,7 @@ class EgyDeadProvider : MainAPI() {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.databaseEnabled = true
+                settings.userAgentString = solveUserAgent
                 settings.mediaPlaybackRequiresUserGesture = false
                 CookieManager.getInstance().setAcceptCookie(true)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
