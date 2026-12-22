@@ -82,27 +82,46 @@ class EgyDeadProvider : MainAPI() {
     /**
      * Cloudflare on this site shows an interactive "Verify you are human" widget, which a
      * hidden WebView can never click. When no clearance cookie exists we show a real,
-     * interactive WebView once, wait until the cookie appears, and then every request
-     * reuses those cookies from CookieManager as a Cookie header.
+     * interactive WebView once, wait until the challenge passes, and then reuse that same
+     * WebView for all page fetches.
      */
+    @Volatile
+    private var solverWebView: WebView? = null
+
+    @Volatile
+    private var solverBridgeHandler: ((String?) -> Unit)? = null
+
+    private val fetchMutex = Mutex()
+
     private suspend fun ensureCloudflareSolved() {
-        if (hasCfClearance()) return
+        ensureSolverWebView()
+    }
+
+    /**
+     * Returns a WebView whose browser session passed Cloudflare. The same WebView is reused
+     * for every request, because a newly created WebView does not inherit the solved
+     * browser state (Cloudflare binds the clearance to the browser, not just the cookie).
+     */
+    private suspend fun ensureSolverWebView(): WebView? {
+        solverWebView?.let { if (hasCfClearance()) return it }
         manualSolveMutex.withLock {
-            if (hasCfClearance()) return
-            if (System.currentTimeMillis() - lastManualSolveCancel < 120_000L) return
+            solverWebView?.let { if (hasCfClearance()) return it }
+            if (System.currentTimeMillis() - lastManualSolveCancel < 120_000L) return null
             WebViewResolver.webViewUserAgent = solveUserAgent
-            val solved = showManualSolveDialog()
-            if (!solved) {
+            val wv = showManualSolveDialog()
+            if (wv == null) {
                 lastManualSolveCancel = System.currentTimeMillis()
             }
+            return wv
         }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private suspend fun showManualSolveDialog(): Boolean = withContext(Dispatchers.Main) {
-        val activity = CommonActivity.activity ?: return@withContext false
+    private suspend fun showManualSolveDialog(): WebView? = withContext(Dispatchers.Main) {
+        val activity = CommonActivity.activity ?: return@withContext null
         return@withContext suspendCancellableCoroutine { cont ->
             val finished = AtomicBoolean(false)
+            val pageLoaded = AtomicBoolean(false)
             val webView = WebView(activity).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
@@ -111,9 +130,21 @@ class EgyDeadProvider : MainAPI() {
                 settings.mediaPlaybackRequiresUserGesture = false
                 CookieManager.getInstance().setAcceptCookie(true)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                webViewClient = object : WebViewClient() {
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        super.onPageFinished(view, url)
+            }
+            webView.addJavascriptInterface(object {
+                @android.webkit.JavascriptInterface
+                fun post(html: String?) {
+                    solverBridgeHandler?.invoke(html)
+                }
+            }, "EgyDeadBridge")
+            webView.webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    view?.evaluateJavascript("(function(){try{return document.title}catch(e){return ''}})()") { value ->
+                        val title = decodeJsString(value) ?: ""
+                        if (!title.contains("Just a moment", ignoreCase = true)) {
+                            pageLoaded.set(true)
+                        }
                     }
                 }
             }
@@ -161,26 +192,45 @@ class EgyDeadProvider : MainAPI() {
 
             val handler = Handler(Looper.getMainLooper())
 
-            fun cleanup() {
+            fun destroyWebView() {
                 runCatching { webView.stopLoading() }
                 runCatching { (webView.parent as? ViewGroup)?.removeView(webView) }
                 runCatching { webView.destroy() }
             }
 
-            fun finish(result: Boolean) {
+            // Keep the solved WebView alive (attached 1x1 so it keeps a window) and reuse it.
+            fun keepWebView() {
+                runCatching { (webView.parent as? ViewGroup)?.removeView(webView) }
+                runCatching {
+                    (activity.window?.decorView as? ViewGroup)?.addView(
+                        webView,
+                        ViewGroup.LayoutParams(1, 1)
+                    )
+                }
+                solverWebView = webView
+            }
+
+            fun finishSuccess() {
                 if (!finished.compareAndSet(false, true)) return
                 handler.removeCallbacksAndMessages(null)
                 runCatching { dialog.dismiss() }
-                cleanup()
-                if (cont.isActive) cont.resume(result)
+                keepWebView()
+                if (cont.isActive) cont.resume(webView)
+            }
+
+            fun finishCancel() {
+                if (!finished.compareAndSet(false, true)) return
+                handler.removeCallbacksAndMessages(null)
+                runCatching { dialog.dismiss() }
+                destroyWebView()
+                if (cont.isActive) cont.resume(null)
             }
 
             val poll = object : Runnable {
                 override fun run() {
                     if (finished.get()) return
-                    if (hasCfClearance()) {
-                        // Give the page a moment to finish writing all CF cookies.
-                        handler.postDelayed({ finish(true) }, 2000)
+                    if (pageLoaded.get() && hasCfClearance()) {
+                        handler.postDelayed({ finishSuccess() }, 1500)
                     } else {
                         handler.postDelayed(this, 1000)
                     }
@@ -188,13 +238,13 @@ class EgyDeadProvider : MainAPI() {
             }
 
             dialog.setOnDismissListener {
-                if (!finished.get()) finish(false)
+                if (!finished.get()) finishCancel()
             }
             cont.invokeOnCancellation {
                 handler.post {
                     handler.removeCallbacksAndMessages(null)
                     runCatching { dialog.dismiss() }
-                    cleanup()
+                    destroyWebView()
                 }
             }
 
@@ -203,8 +253,6 @@ class EgyDeadProvider : MainAPI() {
             handler.postDelayed(poll, 1000)
         }
     }
-
-    private val webFetchMutex = Mutex()
 
     private fun decodeJsString(raw: String?): String? {
         if (raw == null || raw == "null") return null
@@ -216,74 +264,34 @@ class EgyDeadProvider : MainAPI() {
     }
 
     /**
-     * Fetches a page through a real WebView, so the request runs inside the browser session
-     * that Cloudflare cleared. Plain okhttp requests are rejected by Cloudflare even when the
-     * cf_clearance cookie is sent, because the clearance is bound to the browser fingerprint.
+     * Fetches a page with the solved WebView's own fetch(), so the request is made by the
+     * browser session Cloudflare cleared - same fingerprint, same cookies, same origin.
      */
-    @SuppressLint("SetJavaScriptEnabled")
     private suspend fun webFetch(url: String, postBody: String? = null, timeoutMs: Long = 90_000): String? {
-        return webFetchMutex.withLock {
+        return fetchMutex.withLock {
+            val webView = ensureSolverWebView() ?: return null
             withContext(Dispatchers.Main) {
-                val activity = CommonActivity.activity ?: return@withContext null
                 suspendCancellableCoroutine { cont ->
                     val finished = AtomicBoolean(false)
                     val handler = Handler(Looper.getMainLooper())
-                    val webView = WebView(activity).apply {
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.databaseEnabled = true
-                        settings.userAgentString = solveUserAgent
-                        CookieManager.getInstance().setAcceptCookie(true)
-                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                    }
-
-                    fun cleanup() {
-                        runCatching { webView.stopLoading() }
-                        runCatching { (webView.parent as? ViewGroup)?.removeView(webView) }
-                        runCatching { webView.destroy() }
-                    }
-
                     fun finish(result: String?) {
                         if (!finished.compareAndSet(false, true)) return
                         handler.removeCallbacksAndMessages(null)
-                        cleanup()
+                        solverBridgeHandler = null
                         if (cont.isActive) cont.resume(result)
                     }
-
-                    webView.addJavascriptInterface(object {
-                        @android.webkit.JavascriptInterface
-                        fun post(html: String?) {
-                            handler.post { finish(html) }
-                        }
-                    }, "EgyDeadBridge")
-
-                    webView.webViewClient = object : WebViewClient() {
-                        override fun onPageFinished(view: WebView?, u: String?) {
-                            super.onPageFinished(view, u)
-                            if (finished.get()) return
-                            if (postBody != null) {
-                                val js = "(function(){fetch(" + org.json.JSONObject.quote(url) +
-                                    ",{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:" +
-                                    org.json.JSONObject.quote(postBody) +
-                                    "}).then(function(r){return r.text()}).then(function(t){EgyDeadBridge.post(t)}).catch(function(){EgyDeadBridge.post(null)});})()"
-                                view?.evaluateJavascript(js, null)
-                            } else {
-                                view?.evaluateJavascript(
-                                    "(function(){try{return document.documentElement.outerHTML}catch(e){return null}})()"
-                                ) { value ->
-                                    val html = decodeJsString(value)
-                                    if (html != null && !html.contains("Just a moment") && !html.contains("cf-challenge")) {
-                                        finish(html)
-                                    }
-                                    // Otherwise keep waiting: Cloudflare may redirect to the real page.
-                                }
-                            }
-                        }
+                    solverBridgeHandler = { html -> handler.post { finish(html) } }
+                    val options = if (postBody == null) {
+                        "{credentials:'include'}"
+                    } else {
+                        "{method:'POST',credentials:'include',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:" +
+                            org.json.JSONObject.quote(postBody) + "}"
                     }
-
+                    val js = "(function(){fetch(" + org.json.JSONObject.quote(url) + "," + options +
+                        ").then(function(r){return r.text()}).then(function(t){EgyDeadBridge.post(t)}).catch(function(){EgyDeadBridge.post(null)});})()"
+                    webView.evaluateJavascript(js, null)
                     handler.postDelayed({ finish(null) }, timeoutMs)
                     cont.invokeOnCancellation { handler.post { finish(null) } }
-                    webView.loadUrl(url)
                 }
             }
         }
