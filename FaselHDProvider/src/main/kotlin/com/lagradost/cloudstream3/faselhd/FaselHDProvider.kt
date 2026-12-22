@@ -663,17 +663,27 @@ class FaselHDProvider : MainAPI() {
         for (host in hosts) {
             try {
                 println("FaselHD: Trying to resolve host: $host")
-                val resp = app.get(host, allowRedirects = true, timeout = 5)
+                val resp = app.get(host, allowRedirects = true, timeout = 20)
+                // resp.url is the final URL after redirects, even when Cloudflare answers with a
+                // challenge page (403). The redirect still points at the canonical host, and that
+                // host is the one whose cookies the Cloudflare solver needs to match.
+                val finalUrl = runCatching { java.net.URL(resp.url.trimEnd('/')) }.getOrNull()
+                resp.okhttpResponse.close()
+                if (finalUrl != null && (finalUrl.host.contains("faselhd") || finalUrl.host.contains("fasel-hd"))) {
+                    val resolved = "${finalUrl.protocol}://${finalUrl.host}"
+                    println("FaselHD: Host resolved to $resolved (successful=${resp.isSuccessful})")
+                    mainUrl = resolved
+                    resolvedHost = resolved
+                    return resolved
+                }
                 if (resp.isSuccessful) {
                     val uri = java.net.URL(resp.url.trimEnd('/'))
-                    resp.okhttpResponse.close()
                     val resolved = "${uri.protocol}://${uri.host}"
                     println("FaselHD: Host resolved successfully to $resolved")
                     mainUrl = resolved
                     resolvedHost = resolved
                     return resolved
                 }
-                resp.okhttpResponse.close()
             } catch (e: Throwable) {
                 println("FaselHD: Failed to resolve host $host: ${e.message}")
             }
@@ -741,7 +751,8 @@ class FaselHDProvider : MainAPI() {
                     val cfRes = app.get(
                         url,
                         headers = finalHeaders,
-                        timeout = 120
+                        timeout = 120,
+                        interceptor = cfKiller
                     )
                     val cfDoc = cfRes.document
                     println("FaselHD: WebViewResolver secondary request status=${cfRes.code} for $url")
@@ -1436,21 +1447,35 @@ class FaselHDProvider : MainAPI() {
     }
 
     private fun parseEpisodesFromDoc(doc: Document, host: String): List<Episode> {
+        val hostDomain = runCatching { java.net.URI(host).host }.getOrNull().orEmpty()
+        val shareHosts = listOf(
+            "facebook.com", "twitter.com", "x.com", "telegram.me", "t.me",
+            "whatsapp:", "mailto:", "instagram.com", "pinterest.com"
+        )
         val rawLinks = doc.select(
             "#epAll a, div.epAll a, #DivEpisodesList a, .episodes-list a, a[href*='/episodes/']"
-        )
-        println("FaselHD Debug: parseEpisodesFromDoc found ${rawLinks.size} raw episode links")
-        
+        ).filter { el ->
+            val href = el.attr("href")
+            val sameSite = href.startsWith("/") ||
+                (hostDomain.isNotEmpty() && href.contains(hostDomain)) ||
+                href.contains("faselhd") || href.contains("faselhdx")
+            href.isNotEmpty() &&
+                !href.startsWith("javascript") &&
+                sameSite &&
+                shareHosts.none { href.contains(it, ignoreCase = true) }
+        }
+        println("FaselHD Debug: parseEpisodesFromDoc found ${rawLinks.size} valid episode links")
+
         val episodes = rawLinks.mapIndexed { idx, el ->
             var rawHref = el.attr("href")
             if (rawHref.startsWith("/")) rawHref = "$host$rawHref"
-            
+
             val epUrl = normalizeUrl(rawHref, host)
             val epTitle = el.text().trim()
             val epNum = Regex("""\d+""").find(epTitle)?.value?.toIntOrNull() ?: (idx + 1)
-            
+
             println("FaselHD Debug: parsed episode -> title='$epTitle', url='$epUrl', num=$epNum")
-            
+
             newEpisode(epUrl) {
                 name = epTitle
                 episode = epNum

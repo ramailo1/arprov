@@ -10,20 +10,289 @@ import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.cloudstream3.DubStatus
+import com.lagradost.cloudstream3.network.WebViewResolver
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URI
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import android.annotation.SuppressLint
+import android.app.Dialog
+import android.os.Handler
+import android.os.Looper
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
 
 class EgyDeadProvider : MainAPI() {
     override var lang = "ar"
     override var mainUrl = "https://tv10.egydead.live"
     override var name = "EgyDead"
-    override val usesWebView = false
+    override val usesWebView = true
     override val hasMainPage = true
     override val supportedTypes = setOf(TvType.TvSeries, TvType.Movie, TvType.Anime, TvType.Cartoon)
+
+    // The manual Cloudflare verification below can take a while for a human, so give the
+    // app generous limits instead of cancelling the dialog after the default timeout.
+    override val getMainPageTimeoutMs: Long? = 10 * 60 * 1000
+    override val searchTimeoutMs: Long? = 10 * 60 * 1000
+    override val loadTimeoutMs: Long? = 10 * 60 * 1000
+    override val loadLinksTimeoutMs: Long? = 10 * 60 * 1000
+
+    // Cloudflare binds cf_clearance to the User-Agent, so the WebView that solves the
+    // challenge and every HTTP request must use exactly the same UA.
+    private val solveUserAgent =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
+
+    private val manualSolveMutex = Mutex()
+    private var lastManualSolveCancel = 0L
+
+    private fun hasCfClearance(): Boolean {
+        return cfCookieHeader() != null
+    }
+
+    /**
+     * Cookies solved in the WebView live in Android's CookieManager. We read them from there
+     * and attach them as a Cookie header instead of using CloudflareKiller, because
+     * CloudflareKiller's constructor wipes the WebView cookie store on every app start,
+     * which would throw away a solved cf_clearance each launch.
+     */
+    private fun cfCookieHeader(): String? {
+        return try {
+            CookieManager.getInstance().getCookie(mainUrl)?.takeIf { it.contains("cf_clearance") }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * Cloudflare on this site shows an interactive "Verify you are human" widget, which a
+     * hidden WebView can never click. When no clearance cookie exists we show a real,
+     * interactive WebView once, wait until the cookie appears, and then every request
+     * reuses those cookies from CookieManager as a Cookie header.
+     */
+    private suspend fun ensureCloudflareSolved() {
+        if (hasCfClearance()) return
+        manualSolveMutex.withLock {
+            if (hasCfClearance()) return
+            if (System.currentTimeMillis() - lastManualSolveCancel < 120_000L) return
+            WebViewResolver.webViewUserAgent = solveUserAgent
+            val solved = showManualSolveDialog()
+            if (!solved) {
+                lastManualSolveCancel = System.currentTimeMillis()
+            }
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private suspend fun showManualSolveDialog(): Boolean = withContext(Dispatchers.Main) {
+        val activity = CommonActivity.activity ?: return@withContext false
+        return@withContext suspendCancellableCoroutine { cont ->
+            val finished = AtomicBoolean(false)
+            val webView = WebView(activity).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.databaseEnabled = true
+                settings.userAgentString = solveUserAgent
+                settings.mediaPlaybackRequiresUserGesture = false
+                CookieManager.getInstance().setAcceptCookie(true)
+                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                    }
+                }
+            }
+
+            val dialog = Dialog(activity)
+            val layout = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            val titleView = TextView(activity).apply {
+                text = "EgyDead - Cloudflare verification"
+                textSize = 18f
+                setPadding(40, 30, 40, 10)
+            }
+            val messageView = TextView(activity).apply {
+                text = "Cloudflare is blocking the site. Please tick \"Verify you are human\" below. This is needed once; the cookies are reused afterwards."
+                textSize = 14f
+                setPadding(40, 0, 40, 20)
+            }
+            val cancelButton = Button(activity).apply {
+                text = "Cancel"
+                setOnClickListener { dialog.dismiss() }
+            }
+            layout.addView(titleView)
+            layout.addView(messageView)
+            layout.addView(
+                webView,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    0,
+                    1f
+                )
+            )
+            layout.addView(
+                cancelButton,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+            dialog.setContentView(layout)
+            dialog.window?.setLayout(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+
+            val handler = Handler(Looper.getMainLooper())
+
+            fun cleanup() {
+                runCatching { webView.stopLoading() }
+                runCatching { (webView.parent as? ViewGroup)?.removeView(webView) }
+                runCatching { webView.destroy() }
+            }
+
+            fun finish(result: Boolean) {
+                if (!finished.compareAndSet(false, true)) return
+                handler.removeCallbacksAndMessages(null)
+                runCatching { dialog.dismiss() }
+                cleanup()
+                if (cont.isActive) cont.resume(result)
+            }
+
+            val poll = object : Runnable {
+                override fun run() {
+                    if (finished.get()) return
+                    if (hasCfClearance()) {
+                        // Give the page a moment to finish writing all CF cookies.
+                        handler.postDelayed({ finish(true) }, 2000)
+                    } else {
+                        handler.postDelayed(this, 1000)
+                    }
+                }
+            }
+
+            dialog.setOnDismissListener {
+                if (!finished.get()) finish(false)
+            }
+            cont.invokeOnCancellation {
+                handler.post {
+                    handler.removeCallbacksAndMessages(null)
+                    runCatching { dialog.dismiss() }
+                    cleanup()
+                }
+            }
+
+            webView.loadUrl(mainUrl)
+            dialog.show()
+            handler.postDelayed(poll, 1000)
+        }
+    }
+
+    private val webFetchMutex = Mutex()
+
+    private fun decodeJsString(raw: String?): String? {
+        if (raw == null || raw == "null") return null
+        return try {
+            org.json.JSONArray("[$raw]").getString(0)
+        } catch (_: Throwable) {
+            raw
+        }
+    }
+
+    /**
+     * Fetches a page through a real WebView, so the request runs inside the browser session
+     * that Cloudflare cleared. Plain okhttp requests are rejected by Cloudflare even when the
+     * cf_clearance cookie is sent, because the clearance is bound to the browser fingerprint.
+     */
+    @SuppressLint("SetJavaScriptEnabled")
+    private suspend fun webFetch(url: String, postBody: String? = null, timeoutMs: Long = 90_000): String? {
+        return webFetchMutex.withLock {
+            withContext(Dispatchers.Main) {
+                val activity = CommonActivity.activity ?: return@withContext null
+                suspendCancellableCoroutine { cont ->
+                    val finished = AtomicBoolean(false)
+                    val handler = Handler(Looper.getMainLooper())
+                    val webView = WebView(activity).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.databaseEnabled = true
+                        settings.userAgentString = solveUserAgent
+                        CookieManager.getInstance().setAcceptCookie(true)
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                    }
+
+                    fun cleanup() {
+                        runCatching { webView.stopLoading() }
+                        runCatching { (webView.parent as? ViewGroup)?.removeView(webView) }
+                        runCatching { webView.destroy() }
+                    }
+
+                    fun finish(result: String?) {
+                        if (!finished.compareAndSet(false, true)) return
+                        handler.removeCallbacksAndMessages(null)
+                        cleanup()
+                        if (cont.isActive) cont.resume(result)
+                    }
+
+                    webView.addJavascriptInterface(object {
+                        @android.webkit.JavascriptInterface
+                        fun post(html: String?) {
+                            handler.post { finish(html) }
+                        }
+                    }, "EgyDeadBridge")
+
+                    webView.webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView?, u: String?) {
+                            super.onPageFinished(view, u)
+                            if (finished.get()) return
+                            if (postBody != null) {
+                                val js = "(function(){fetch(" + org.json.JSONObject.quote(url) +
+                                    ",{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:" +
+                                    org.json.JSONObject.quote(postBody) +
+                                    "}).then(function(r){return r.text()}).then(function(t){EgyDeadBridge.post(t)}).catch(function(){EgyDeadBridge.post(null)});})()"
+                                view?.evaluateJavascript(js, null)
+                            } else {
+                                view?.evaluateJavascript(
+                                    "(function(){try{return document.documentElement.outerHTML}catch(e){return null}})()"
+                                ) { value ->
+                                    val html = decodeJsString(value)
+                                    if (html != null && !html.contains("Just a moment") && !html.contains("cf-challenge")) {
+                                        finish(html)
+                                    }
+                                    // Otherwise keep waiting: Cloudflare may redirect to the real page.
+                                }
+                            }
+                        }
+                    }
+
+                    handler.postDelayed({ finish(null) }, timeoutMs)
+                    cont.invokeOnCancellation { handler.post { finish(null) } }
+                    webView.loadUrl(url)
+                }
+            }
+        }
+    }
+
+    private suspend fun getDoc(url: String, postBody: String? = null): Document? {
+        val html = webFetch(url, postBody) ?: return null
+        return Jsoup.parse(html, url)
+    }
 
     private val userAgents = listOf(
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -191,7 +460,7 @@ class EgyDeadProvider : MainAPI() {
 
     override val mainPage = mainPageOf(
         "$mainUrl/page/movies/?page=" to "احدث الافلام",
-        "$mainUrl/category/english-movies/افلام-اجنبية-مدبلجة/?page=" to "افلام اجنبية مدبلجة",
+        "$mainUrl/category/english-movies/english-movies-dubbed/?page=" to "افلام اجنبية مدبلجة",
         "$mainUrl/category/افلام-كرتون/افلام-كرتون-ديزني-باللهجة-المصرية/?page=" to "افلام كرتون مدبلجة بالمصري",
         "$mainUrl/episode/?page=" to "احدث الحلقات",
         "$mainUrl/season/?page=" to "احدث المواسم",
@@ -206,11 +475,8 @@ class EgyDeadProvider : MainAPI() {
         page: Int,
         request: MainPageRequest
     ): HomePageResponse {
-        val randomUserAgent = userAgents.random()
-        val requestHeaders = headers.toMutableMap()
-        requestHeaders["User-Agent"] = randomUserAgent
-        
         delay((1000..2000).random().toLong())
+        ensureCloudflareSolved()
         
         val url = if (request.data.contains("/page/movies/")) {
             if (page == 1) {
@@ -222,7 +488,8 @@ class EgyDeadProvider : MainAPI() {
             request.data + page
         }
 
-        val document = app.get(url, headers = requestHeaders).document
+        val document = getDoc(url) ?: return newHomePageResponse(request.name, emptyList())
+        println("EgyDead: GET $url -> title='${document.title()}', items=${document.select("li.movieItem, div.BlockItem").size}, len=${document.html().length}")
         
         val home = document.select("li.movieItem, div.BlockItem, a[href*='egydead']").toList().filter {
             val href = it.attr("href")
@@ -238,13 +505,10 @@ class EgyDeadProvider : MainAPI() {
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
-        val randomUserAgent = userAgents.random()
-        val requestHeaders = headers.toMutableMap()
-        requestHeaders["User-Agent"] = randomUserAgent
-        
         delay((1000..2000).random().toLong())
+        ensureCloudflareSolved()
         
-        val doc = app.get("$mainUrl/?s=$query", headers = requestHeaders).document
+        val doc = getDoc("$mainUrl/?s=$query") ?: return emptyList()
         return doc.select("li.movieItem, div.BlockItem, a[href*='egydead']").toList().filter {
             val href = it.attr("href")
             if (it.tagName() == "a") {
@@ -257,13 +521,10 @@ class EgyDeadProvider : MainAPI() {
     }
 
     override suspend fun load(url: String): LoadResponse {
-        val randomUserAgent = userAgents.random()
-        val requestHeaders = headers.toMutableMap()
-        requestHeaders["User-Agent"] = randomUserAgent
-        
         delay((1000..2000).random().toLong())
+        ensureCloudflareSolved()
         
-        val doc = app.get(url, headers = requestHeaders).document
+        val doc = getDoc(url) ?: throw ErrorLoadingException("EgyDead: failed to load $url")
 
         // Redirect individual episode pages to their main series/season page for Netflix layout
         if (url.contains("/episode/")) {
@@ -346,7 +607,7 @@ class EgyDeadProvider : MainAPI() {
 
                     val sDoc = if (sUrl == url) doc else {
                         try {
-                            app.get(sUrl, headers = requestHeaders).document
+                            getDoc(sUrl)
                         } catch (e: Exception) {
                             null
                         }
@@ -693,25 +954,22 @@ class EgyDeadProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val randomUserAgent = userAgents.random()
-        val requestHeaders = headers.toMutableMap()
-        requestHeaders["User-Agent"] = randomUserAgent
-        
         delay((1000..2000).random().toLong())
-        
+        ensureCloudflareSolved()
+
         val postDoc = try {
-            app.post(data, data = mapOf("View" to "1"), headers = requestHeaders).document
+            getDoc(data, "View=1")
         } catch (e: Exception) {
             null
         }
         val doc = if (postDoc?.selectFirst("ul.serversList, div.ServersList, .donwload-servers-list, [data-link]") != null) {
             postDoc
         } else {
-            try {
-                app.get(data, headers = requestHeaders).document
+            (try {
+                getDoc(data)
             } catch (e: Exception) {
-                postDoc ?: return false
-            }
+                null
+            }) ?: postDoc ?: return false
         }
         
         val seenStreamUrls = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
