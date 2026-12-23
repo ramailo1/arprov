@@ -185,6 +185,17 @@ class ShoffreeProvider : MainAPI() {
 
     private fun hasCfClearance(targetUrl: String = mainUrl): Boolean = cfCookieHeader(targetUrl) != null
 
+    /**
+     * Headers that let the player's requests pass Cloudflare exactly like the solved
+     * WebView: the clearance cookie plus the user agent it was issued for.
+     */
+    private fun streamHeaders(): Map<String, String> {
+        val h = mutableMapOf<String, String>()
+        lastSolvedUa?.takeIf { it.isNotBlank() }?.let { h["User-Agent"] = it }
+        cfCookieHeader()?.takeIf { it.isNotBlank() }?.let { h["Cookie"] = it }
+        return h
+    }
+
     private fun isChallengeHtml(html: String): Boolean {
         return html.contains("id=\"challenge-running\"") ||
             html.contains("id=\"challenge-form\"") ||
@@ -995,6 +1006,7 @@ class ShoffreeProvider : MainAPI() {
                         ) {
                             this.quality = quality
                             this.referer = mainUrl
+                            this.headers = streamHeaders()
                         }
                         println("ShoffreeProvider: Found video source: $src quality=$quality")
                         link
@@ -1015,6 +1027,7 @@ class ShoffreeProvider : MainAPI() {
                 ) {
                     this.quality = quality
                     this.referer = mainUrl
+                    this.headers = streamHeaders()
                 }
                 println("ShoffreeProvider: Found video source in script: $src quality=$quality")
                 links.add(link)
@@ -1033,6 +1046,7 @@ class ShoffreeProvider : MainAPI() {
                     ) {
                         this.quality = quality
                         this.referer = mainUrl
+                        this.headers = streamHeaders()
                     }
                     println("ShoffreeProvider: Found video source in data attr: $fullSrc quality=$quality")
                     links.add(link)
@@ -1335,6 +1349,7 @@ class ShoffreeProvider : MainAPI() {
                             ) {
                                 this.quality = quality
                                 this.referer = mainUrl
+                                this.headers = streamHeaders()
                             }
                             callback(link)
                             found = true
