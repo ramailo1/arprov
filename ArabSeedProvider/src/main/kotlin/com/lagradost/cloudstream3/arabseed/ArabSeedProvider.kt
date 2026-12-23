@@ -11,7 +11,7 @@ import java.net.URLEncoder
 
 class ArabSeedProvider : MainAPI() {
     override var lang = "ar"
-    override var mainUrl = "https://arabseed.ing"
+    override var mainUrl = "https://myseed.sbs"
     override var name = "ArabSeed"
     override val usesWebView = true
     override val hasMainPage = true
@@ -34,7 +34,7 @@ class ArabSeedProvider : MainAPI() {
         return adDomains.any { lower.contains(it) } || lower.contains("/ad/") || lower.contains("/ads/")
     }
 
-    private suspend fun safeGet(url: String, referer: String = "$mainUrl/home/"): Document {
+    private suspend fun safeGet(url: String, referer: String = "$mainUrl/main/"): Document {
         val headers = mapOf(
             "User-Agent" to USER_AGENT,
             "Referer" to referer,
@@ -85,15 +85,15 @@ class ArabSeedProvider : MainAPI() {
     }
 
     override val mainPage = mainPageOf(
-        "$mainUrl/home/" to "المضاف حديثا",
-        "$mainUrl/category/%d8%a7%d9%81%d9%84%d8%a7%d9%85-%d8%a7%d8%ac%d9%86%d8%a8%d9%8a/" to "افلام اجنبي",
-        "$mainUrl/category/%d8%a7%d9%81%d9%84%d8%a7%d9%85-%d8%b9%d8%b1%d8%a8%d9%8a/" to "افلام عربي",
-        "$mainUrl/category/%d9%85%d8%b3%d9%84%d8%b3%d9%84%d8%a7%d8%aa-%d8%a7%d8%ac%d9%86%d8%a8%d9%8a/" to "مسلسلات اجنبي",
-        "$mainUrl/category/%d9%85%d8%b3%d9%84%d8%b3%d9%84%d8%a7%d8%aa-%d8%b9%d8%b1%d8%a8%d9%8a/" to "مسلسلات عربي",
-        "$mainUrl/category/%d9%85%d8%b3%d9%84%d8%b3%d9%84%d8%a7%d8%aa-%d8%aa%d8%b1%d9%83%d9%8a%d8%a9/" to "مسلسلات تركيه",
-        "$mainUrl/category/%d8%a7%d9%81%d9%84%d8%a7%d9%85-%d8%a7%d9%86%d9%85%d9%8a/" to "افلام انمي",
-        "$mainUrl/category/%d9%85%d8%b3%d9%84%d8%b3%d9%84%d8%a7%d8%aa-%d8%a7%d9%86%d9%85%d9%8a/" to "مسلسلات انمي",
-        "$mainUrl/category/%d8%b9%d8%b1%d9%88%d8%b6-%d9%85%d8%b5%d8%a7%d8%b1%d8%b9%d8%a9/" to "مصارعه",
+        "$mainUrl/main/" to "المضاف حديثا",
+        "$mainUrl/category/foreign-movies/" to "افلام اجنبي",
+        "$mainUrl/category/arabic-movies/" to "افلام عربي",
+        "$mainUrl/category/foreign-series/" to "مسلسلات اجنبي",
+        "$mainUrl/category/arabic-series/" to "مسلسلات عربي",
+        "$mainUrl/category/turkish-series/" to "مسلسلات تركيه",
+        "$mainUrl/category/cartoon-series/" to "مسلسلات كرتون",
+        "$mainUrl/category/dubbed-movies/" to "افلام مدبلجة",
+        "$mainUrl/category/dubbed-series/" to "مسلسلات مدبلجة",
     )
 
     override suspend fun getMainPage(
@@ -306,7 +306,7 @@ class ArabSeedProvider : MainAPI() {
         }
 
         // 2. Main video player iframe (ignore ad iframes)
-        val mainPlayerIframe = watchDoc.selectFirst("iframe#videoIframe, div.player--iframe iframe, .WatchIframe iframe")?.attr("src")?.trim() ?: ""
+        val mainPlayerIframe = watchDoc.selectFirst("iframe#video_frame, iframe#videoIframe, div.player--iframe iframe, .WatchIframe iframe")?.attr("src")?.trim() ?: ""
         if (mainPlayerIframe.isNotEmpty() && !isAdUrl(mainPlayerIframe)) {
             processServerLink(mainPlayerIframe, fullWatchUrl, subtitleCallback, callback)
         }
@@ -315,7 +315,7 @@ class ArabSeedProvider : MainAPI() {
         val downloadUrl = doc.select(".download__btn, a.download__btn, a[href*='/download']").attr("href")
         if (downloadUrl.isNotEmpty()) {
             try {
-                val fullDownloadUrl = fixUrl(downloadUrl)
+                val fullDownloadUrl = fixUrl(downloadUrl.replace("//download", "/download"))
                 val downloadDoc = safeGet(fullDownloadUrl, data)
                 for (a in downloadDoc.select(".downloads__links__list li a")) {
                     var link = a.attr("href")
@@ -357,6 +357,52 @@ class ArabSeedProvider : MainAPI() {
             finalUrl = mainUrl + finalUrl
         }
         if (finalUrl.isEmpty() || isAdUrl(finalUrl)) return
+
+        // Decode base64-wrapped embed links (e.g. https://m.myseed.pics/vid/?id=aHR0cHM6... or asd.pics/play/?id=...)
+        if ((finalUrl.contains("myseed.pics/vid/") || finalUrl.contains("asd.pics/play/")) && finalUrl.contains("id=")) {
+            val b64 = finalUrl.substringAfter("id=").substringBefore("&")
+                .replace('-', '+')
+                .replace('_', '/')
+                .let { if (it.length % 4 == 0) it else it + "=".repeat(4 - it.length % 4) }
+            val decoded = runCatching {
+                String(android.util.Base64.decode(b64, android.util.Base64.DEFAULT)).trim()
+            }.getOrNull()
+            if (!decoded.isNullOrBlank() && (decoded.startsWith("http://") || decoded.startsWith("https://"))) {
+                processServerLink(decoded, referer, subtitleCallback, callback)
+                return
+            }
+        }
+
+        // Direct stream extraction for MySeed /vids.php gateway
+        if (finalUrl.contains("/vids.php?t=")) {
+            runCatching {
+                val gatewayHtml = app.get(finalUrl, headers = mapOf("User-Agent" to USER_AGENT, "Referer" to referer)).text
+                val innerSrc = Jsoup.parse(gatewayHtml).selectFirst("iframe[src]")?.attr("src")?.trim()
+                if (!innerSrc.isNullOrBlank()) {
+                    val innerUrl = if (innerSrc.startsWith("//")) "https:$innerSrc" else innerSrc
+                    val playerHtml = app.get(innerUrl, headers = mapOf("User-Agent" to USER_AGENT, "Referer" to finalUrl)).text
+                    val m3u8 = Regex("""https?://[^\s"'<>]+\.m3u8[^\s"'<>]*""").find(playerHtml)?.value
+                    val mp4 = Regex("""https?://[^\s"'<>]+\.mp4[^\s"'<>]*""").find(playerHtml)?.value
+                    val stream = m3u8 ?: mp4
+                    if (stream != null) {
+                        callback(
+                            newExtractorLink(
+                                "ArabSeed Direct",
+                                "ArabSeed Direct",
+                                stream,
+                                if (stream.contains(".m3u8")) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                            ) {
+                                this.referer = innerUrl
+                                this.quality = Qualities.P1080.value
+                            }
+                        )
+                        return
+                    }
+                    loadExtractor(innerUrl, finalUrl, subtitleCallback, callback)
+                }
+            }
+            return
+        }
 
         // Direct stream extraction for GoVid / Mohix servers
         if (finalUrl.contains("govid") || finalUrl.contains("vidsharing") || finalUrl.contains("fsdcmo") || finalUrl.contains("fdewsdc")) {

@@ -635,6 +635,58 @@ class MyCimaProvider : MainAPI() {
         }
     }
 
+    private val packerHeader = "eval(function(p,a,c,k,e,d){while(c--)if(k[c])p=p.replace(new RegExp('\\\\b'+c.toString(a)+'\\\\b','g'),k[c]);return p}('"
+    private val packerSplitEnd = "'.split('|'))"
+
+    private fun unpackPacker(html: String): String? {
+        val start = html.indexOf(packerHeader)
+        if (start < 0) return null
+        val end = html.indexOf(packerSplitEnd, start)
+        if (end < 0) return null
+        val sepStart = html.lastIndexOf("',", end)
+        if (sepStart < start) return null
+        val sep = html.substring(sepStart + 2, end)
+        val sepMatch = Regex("^(\\d+),(\\d+),'([\\s\\S]*)$").find(sep) ?: return null
+        val a = sepMatch.groupValues[1].toInt()
+        val c = sepMatch.groupValues[2].toInt()
+        val k = sepMatch.groupValues[3].split("|")
+        if (c > k.size) return null
+        var p = html.substring(start + packerHeader.length, sepStart)
+        for (i in c - 1 downTo 0) {
+            val ki = k.getOrNull(i) ?: continue
+            if (ki.isEmpty()) continue
+            p = p.replace(Regex("\\b" + i.toString(a) + "\\b"), ki)
+        }
+        return p
+    }
+
+    private suspend fun getOkStreamLink(url: String, callback: (ExtractorLink) -> Unit): Boolean {
+        return runCatching {
+            val ua = baseHeaders["User-Agent"] ?: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            // okstream rejects cross-domain Referer headers with "Video embed restricted for this domain"
+            val page = app.get(url, headers = mapOf("User-Agent" to ua)).text
+            val unpacked = unpackPacker(page) ?: page
+            val streamUrl = Regex("""file\s*:\s*["'](https?://[^"']+\.(?:m3u8|mp4)[^"']*)["']""").find(unpacked)?.groupValues?.get(1)
+                ?: Regex("""https?://[^\s"'<>]+\.(?:m3u8|mp4)[^\s"'<>]*""").find(unpacked)?.value
+            if (!streamUrl.isNullOrBlank()) {
+                val origin = Regex("""^https?://[^/]+""").find(url)?.value?.plus("/") ?: url
+                callback(
+                    newExtractorLink(
+                        "MyCima OkStream",
+                        "MyCima OkStream",
+                        streamUrl,
+                        if (streamUrl.contains(".m3u8")) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                    ) {
+                        this.referer = origin
+                        this.quality = getQuality(streamUrl)
+                    }
+                )
+                return@runCatching true
+            }
+            false
+        }.getOrDefault(false)
+    }
+
     private suspend fun getMohixLink(url: String, data: String, callback: (ExtractorLink) -> Unit): Boolean {
         // data param is kept for signature consistency if needed elsewhere, but marked as ignored by prefixing with _ or just left as is if it's private.
         // Actually, it's private, so I can just remove it.
@@ -864,6 +916,12 @@ class MyCimaProvider : MainAPI() {
 
         if (finalUrl.isNotBlank() && usedLinks.add(finalUrl)) {
           //  println("DEBUG_MYCIMA: Found valid candidate: $finalUrl")
+            if (finalUrl.contains("okstream")) {
+                if (getOkStreamLink(finalUrl, callback)) {
+                    foundAtomic.set(true)
+                    return
+                }
+            }
             if (finalUrl.contains("govid") || finalUrl.contains("vidsharing") || finalUrl.contains("fsdcmo") || finalUrl.contains("fdewsdc")) {
                 if (getMohixLink(finalUrl, data, callback)) {
                     foundAtomic.set(true)

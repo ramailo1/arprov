@@ -47,5 +47,17 @@ class ExtractorsPlugin : BasePlugin() {
         registerExtractorAPI(MegaMaxCc())
         registerExtractorAPI(MegaMaxMe())
         registerExtractorAPI(MegaTukTuk())
+
+        // Vidmoly (handles single-quoted JWPlayer source arrays)
+        registerExtractorAPI(Vidmoly())
+        registerExtractorAPI(VidmolyMe())
+        registerExtractorAPI(VidmolyNet())
+        registerExtractorAPI(VidmolyBiz())
+
+        // OkStream (omits cross-domain Referer to avoid domain restriction)
+        registerExtractorAPI(OkStream())
+
+        // Vidara (uses /api/stream JSON endpoint)
+        registerExtractorAPI(Vidara())
     }
 }

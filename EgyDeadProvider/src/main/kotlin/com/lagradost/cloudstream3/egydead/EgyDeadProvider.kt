@@ -25,13 +25,19 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import android.annotation.SuppressLint
 import android.app.Dialog
+import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.webkit.WebResourceRequest
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -53,10 +59,17 @@ class EgyDeadProvider : MainAPI() {
     override val loadTimeoutMs: Long? = 10 * 60 * 1000
     override val loadLinksTimeoutMs: Long? = 10 * 60 * 1000
 
-    // The WebView renders Cloudflare's challenge reliably with a desktop Chrome UA
-    // (verified in-app); with the native WebView UA the challenge page stays blank.
-    private val solveUserAgent =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
+    // Strip only the "; wv" and "Version/x.y" tokens from the device's native WebView UA
+    // so the browser looks like regular Android Chrome while still matching Android's
+    // Critical-CH client hints (Sec-CH-UA-Platform, Sec-CH-UA-Mobile, real Chrome version).
+    // Overriding with a Windows desktop Chrome UA causes Turnstile to loop on checkbox click.
+    private fun androidChromeUserAgent(nativeUa: String): String {
+        return nativeUa
+            .replace("; wv", "")
+            .replace(Regex("""\s*Version/\d+(?:\.\d+)*"""), "")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
 
     private val manualSolveMutex = Mutex()
     private var lastManualSolveCancel = 0L
@@ -122,14 +135,31 @@ class EgyDeadProvider : MainAPI() {
      * for every request, because a newly created WebView does not inherit the solved
      * browser state (Cloudflare binds the clearance to the browser, not just the cookie).
      */
+    private val cfTag = "EgyDeadCF"
+
     private suspend fun ensureSolverWebView(): WebView? {
-        if (isSolverWebViewAlive() && hasCfClearance()) return solverWebView
+        val alive = isSolverWebViewAlive()
+        val hasCf = hasCfClearance()
+        Log.d(cfTag, "ensureSolverWebView: alive=$alive hasCf=$hasCf origin=${currentOrigin()}")
+        if (alive && hasCf) return solverWebView
         manualSolveMutex.withLock {
-            if (isSolverWebViewAlive() && hasCfClearance()) return solverWebView
-            if (System.currentTimeMillis() - lastManualSolveCancel < 120_000L) return null
+            val aliveLocked = isSolverWebViewAlive()
+            val hasCfLocked = hasCfClearance()
+            if (aliveLocked && hasCfLocked) {
+                Log.d(cfTag, "ensureSolverWebView(locked): reusing solved WebView")
+                return solverWebView
+            }
+            val elapsed = System.currentTimeMillis() - lastManualSolveCancel
+            if (elapsed < 120_000L) {
+                Log.w(cfTag, "ensureSolverWebView: suppressed by cancel cooldown (${elapsed}ms/120000ms)")
+                return null
+            }
             val wv = showManualSolveDialog()
             if (wv == null) {
                 lastManualSolveCancel = System.currentTimeMillis()
+                Log.w(cfTag, "ensureSolverWebView: dialog returned null; starting 120s cooldown")
+            } else {
+                Log.d(cfTag, "ensureSolverWebView: dialog succeeded, origin=${currentOrigin()}")
             }
             return wv
         }
@@ -137,30 +167,69 @@ class EgyDeadProvider : MainAPI() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private suspend fun showManualSolveDialog(): WebView? = withContext(Dispatchers.Main) {
-        val activity = CommonActivity.activity ?: return@withContext null
+        val activity = CommonActivity.activity ?: run {
+            Log.e(cfTag, "showManualSolveDialog: CommonActivity.activity is null")
+            return@withContext null
+        }
         return@withContext suspendCancellableCoroutine { cont ->
             val finished = AtomicBoolean(false)
             val pageLoaded = AtomicBoolean(false)
+            var pollCount = 0
             val webView = WebView(activity).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.databaseEnabled = true
-                settings.userAgentString = solveUserAgent
+                val rawUa = settings.userAgentString ?: ""
+                val cleanUa = androidChromeUserAgent(rawUa)
+                settings.userAgentString = cleanUa
+                Log.d(cfTag, "WebView init: rawUA='$rawUa'")
+                Log.d(cfTag, "WebView init: cleanUA='$cleanUa'")
                 settings.mediaPlaybackRequiresUserGesture = false
                 CookieManager.getInstance().setAcceptCookie(true)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             }
+            webView.webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                    if (consoleMessage != null) {
+                        val lvl = consoleMessage.messageLevel()
+                        val msg = "JS[${lvl}] ${consoleMessage.sourceId()}:${consoleMessage.lineNumber()} -> ${consoleMessage.message()}"
+                        when (lvl) {
+                            ConsoleMessage.MessageLevel.ERROR -> Log.e(cfTag, msg)
+                            ConsoleMessage.MessageLevel.WARNING -> Log.w(cfTag, msg)
+                            else -> Log.d(cfTag, msg)
+                        }
+                    }
+                    return super.onConsoleMessage(consoleMessage)
+                }
+            }
             webView.webViewClient = object : WebViewClient() {
                 @Deprecated("Deprecated in Java")
                 override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
-                    // Let WebView handle http/https navigations and POST redirects natively
-                    // so challenge redirects/state are not reset.
-                    return url == null || (!url.startsWith("http://") && !url.startsWith("https://"))
+                    val block = url == null || (!url.startsWith("http://") && !url.startsWith("https://"))
+                    Log.d(cfTag, "shouldOverrideUrlLoading(str): block=$block url=$url")
+                    return block
                 }
 
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val u = request?.url?.toString()
-                    return u == null || (!u.startsWith("http://") && !u.startsWith("https://"))
+                    val block = u == null || (!u.startsWith("http://") && !u.startsWith("https://"))
+                    Log.d(cfTag, "shouldOverrideUrlLoading(req): block=$block method=${request?.method} isMain=${request?.isForMainFrame} url=$u")
+                    return block
+                }
+
+                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    super.onPageStarted(view, url, favicon)
+                    Log.d(cfTag, "onPageStarted: url=$url")
+                }
+
+                override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                    super.onReceivedError(view, request, error)
+                    Log.e(cfTag, "onReceivedError: code=${error?.errorCode} desc='${error?.description}' isMain=${request?.isForMainFrame} url=${request?.url}")
+                }
+
+                override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
+                    super.onReceivedHttpError(view, request, errorResponse)
+                    Log.w(cfTag, "onReceivedHttpError: status=${errorResponse?.statusCode} isMain=${request?.isForMainFrame} url=${request?.url}")
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
@@ -172,12 +241,23 @@ class EgyDeadProvider : MainAPI() {
                             }
                         }
                     }
-                    view?.evaluateJavascript("(function(){try{return document.title}catch(e){return ''}})()") { value ->
-                        println("EgyDead WV: page finished url=$url title=$value")
-                        val title = value?.trim('"') ?: ""
-                        if (title.isNotEmpty() && !title.contains("Just a moment", ignoreCase = true)) {
+                    val hasCf = hasCfClearance(url ?: currentOrigin())
+                    val cookieKeys = runCatching {
+                        CookieManager.getInstance().getCookie(url ?: currentOrigin())
+                            ?.split(";")?.map { it.substringBefore("=").trim() }?.joinToString(",")
+                    }.getOrNull()
+                    view?.evaluateJavascript(
+                        "(function(){try{return JSON.stringify({title:document.title,url:location.href,hasTurnstile:!!document.querySelector('.cf-turnstile,iframe[src*=\"challenges.cloudflare.com\"]'),ua:navigator.userAgent,platform:navigator.platform,mobile:(navigator.userAgentData&&navigator.userAgentData.mobile),chPlatform:(navigator.userAgentData&&navigator.userAgentData.platform)});}catch(e){return 'ERR:'+e}})()"
+                    ) { value ->
+                        Log.d(cfTag, "onPageFinished: url=$url hasCf=$hasCf cookies=[$cookieKeys] info=$value")
+                        val isChallenge = value == null ||
+                            value.contains("Just a moment", ignoreCase = true) ||
+                            value.contains("\"hasTurnstile\":true")
+                        val titleOk = value != null && !value.contains("\"title\":\"\"") && !isChallenge
+                        if (titleOk) {
                             pageLoaded.set(true)
                             runCatching { CookieManager.getInstance().flush() }
+                            Log.d(cfTag, "onPageFinished: marked pageLoaded=true")
                         }
                     }
                 }
@@ -252,6 +332,7 @@ class EgyDeadProvider : MainAPI() {
 
             fun finishSuccess() {
                 if (!finished.compareAndSet(false, true)) return
+                Log.d(cfTag, "dialog finishSuccess: origin=${currentOrigin()} hasCf=${hasCfClearance()}")
                 handler.removeCallbacksAndMessages(null)
                 runCatching { CookieManager.getInstance().flush() }
                 runCatching { dialog.dismiss() }
@@ -261,6 +342,7 @@ class EgyDeadProvider : MainAPI() {
 
             fun finishCancel() {
                 if (!finished.compareAndSet(false, true)) return
+                Log.w(cfTag, "dialog finishCancel: pageLoaded=${pageLoaded.get()} hasCf=${hasCfClearance()} origin=${currentOrigin()}")
                 handler.removeCallbacksAndMessages(null)
                 runCatching { dialog.dismiss() }
                 destroyWebView()
@@ -270,7 +352,12 @@ class EgyDeadProvider : MainAPI() {
             val poll = object : Runnable {
                 override fun run() {
                     if (finished.get()) return
-                    if (pageLoaded.get() && hasCfClearance()) {
+                    pollCount++
+                    val hasCf = hasCfClearance()
+                    if (pollCount % 5 == 1 || (pageLoaded.get() && hasCf)) {
+                        Log.d(cfTag, "poll #$pollCount: pageLoaded=${pageLoaded.get()} hasCf=$hasCf origin=${currentOrigin()}")
+                    }
+                    if (pageLoaded.get() && hasCf) {
                         // Real page loaded and clearance exists - the WebView session is usable.
                         handler.postDelayed({ finishSuccess() }, 1500)
                     } else {
@@ -283,6 +370,7 @@ class EgyDeadProvider : MainAPI() {
                 if (!finished.get()) finishCancel()
             }
             cont.invokeOnCancellation {
+                Log.w(cfTag, "dialog coroutine cancelled")
                 handler.post {
                     handler.removeCallbacksAndMessages(null)
                     runCatching { dialog.dismiss() }
@@ -290,6 +378,7 @@ class EgyDeadProvider : MainAPI() {
                 }
             }
 
+            Log.d(cfTag, "dialog showing, loading $mainUrl")
             webView.loadUrl(mainUrl)
             dialog.show()
             handler.postDelayed(poll, 1000)
@@ -314,7 +403,14 @@ class EgyDeadProvider : MainAPI() {
                         if (!finished.compareAndSet(false, true)) return
                         handler.removeCallbacksAndMessages(null)
                         solverBridgeHandler = null
-                        val result = if (rawResult != null && isChallengeHtml(rawResult)) {
+                        if (rawResult != null && rawResult.startsWith("__ERR__:")) {
+                            Log.e(cfTag, "webFetch JS error: url=$fetchUrl err=${rawResult.removePrefix("__ERR__:")}")
+                            if (cont.isActive) cont.resume(null)
+                            return
+                        }
+                        val challenge = rawResult != null && isChallengeHtml(rawResult)
+                        val result = if (challenge) {
+                            Log.w(cfTag, "webFetch got challenge HTML! dropping WebView. url=$fetchUrl len=${rawResult?.length}")
                             // Session no longer cleared - drop the WebView so the next call re-verifies.
                             val wv = solverWebView
                             solverWebView = null
@@ -322,7 +418,7 @@ class EgyDeadProvider : MainAPI() {
                             runCatching { wv?.destroy() }
                             null
                         } else rawResult
-                        println("EgyDead fetch: url=$fetchUrl len=${result?.length ?: -1}")
+                        Log.d(cfTag, "webFetch done: url=$fetchUrl method=${if (postBody == null) "GET" else "POST"} len=${result?.length ?: -1} challenge=$challenge")
                         if (cont.isActive) cont.resume(result)
                     }
                     solverBridgeHandler = { html -> handler.post { finish(html) } }
@@ -333,9 +429,13 @@ class EgyDeadProvider : MainAPI() {
                             org.json.JSONObject.quote(postBody) + "}"
                     }
                     val js = "(function(){fetch(" + org.json.JSONObject.quote(fetchUrl) + "," + options +
-                        ").then(function(r){return r.text()}).then(function(t){EgyDeadBridge.post(t)}).catch(function(){EgyDeadBridge.post(null)});})()"
+                        ").then(function(r){return r.text()}).then(function(t){EgyDeadBridge.post(t)}).catch(function(e){EgyDeadBridge.post('__ERR__:'+String(e))});})()"
+                    Log.d(cfTag, "webFetch start: url=$fetchUrl method=${if (postBody == null) "GET" else "POST"}")
                     webView.evaluateJavascript(js, null)
-                    handler.postDelayed({ finish(null) }, timeoutMs)
+                    handler.postDelayed({
+                        Log.e(cfTag, "webFetch timeout after ${timeoutMs}ms: url=$fetchUrl")
+                        finish(null)
+                    }, timeoutMs)
                     cont.invokeOnCancellation { handler.post { finish(null) } }
                 }
             }
