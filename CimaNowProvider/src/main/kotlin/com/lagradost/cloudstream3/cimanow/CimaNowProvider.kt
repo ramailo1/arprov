@@ -234,6 +234,50 @@ class CimaNowProvider : MainAPI() {
             }
 
             webView.webViewClient = object : WebViewClient() {
+                /**
+                 * Cloudflare blocks the WebView on the gate domain because the WebView's
+                 * client hints identify it as Android WebView. Those hints cannot be changed,
+                 * so requests to the gate domain are fetched with a plain HTTP client using
+                 * the WebView's user agent (which Cloudflare lets through) and the response
+                 * is handed back to the WebView. Cookies are shared with CookieManager.
+                 */
+                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                    val u = request?.url?.toString() ?: return null
+                    if (!u.contains("freex2line.online")) return null
+                    return try {
+                        val conn = java.net.URL(u).openConnection() as java.net.HttpURLConnection
+                        conn.connectTimeout = 20000
+                        conn.readTimeout = 20000
+                        conn.instanceFollowRedirects = false
+                        conn.setRequestProperty("User-Agent", view?.settings?.userAgentString ?: "")
+                        conn.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
+                        conn.setRequestProperty("Accept-Language", "ar,en-US;q=0.9,en;q=0.8")
+                        request.requestHeaders.forEach { (k, v) ->
+                            if (!k.equals("Cookie", true) && !k.equals("User-Agent", true) &&
+                                !k.startsWith("Sec-CH", true) && !k.startsWith("Sec-Fetch", true)
+                            ) conn.setRequestProperty(k, v)
+                        }
+                        CookieManager.getInstance().getCookie(u)?.let { conn.setRequestProperty("Cookie", it) }
+
+                        val code = conn.responseCode
+                        Log.d(gateTag, "proxy $u -> $code")
+                        conn.headerFields["Set-Cookie"]?.forEach { c ->
+                            runCatching { CookieManager.getInstance().setCookie(u, c) }
+                        }
+                        val stream = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                            ?: return null
+                        val mime = conn.contentType?.substringBefore(";")?.trim() ?: "text/html"
+                        val charset = Regex("""charset=([^\s;]+)""").find(conn.contentType ?: "")
+                            ?.groupValues?.get(1) ?: "UTF-8"
+                        val headers = conn.headerFields.filterKeys { it != null }
+                            .mapValues { (_, v) -> v.joinToString(", ") }
+                        WebResourceResponse(mime, charset, code, conn.responseMessage ?: "OK", headers, stream)
+                    } catch (e: Exception) {
+                        Log.e(gateTag, "proxy failed for $u: ${e.message}")
+                        null
+                    }
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     if (url.isNullOrBlank()) return

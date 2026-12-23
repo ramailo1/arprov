@@ -1,4 +1,4 @@
-version = 27
+version = 28
 cloudstream {
     authors = listOf( "ramailo1" )
     description = "CimaNow Provider - (Under Maintenance / Players Offline)"
