@@ -836,38 +836,45 @@ class ShoffreeProvider : MainAPI() {
     private fun extractEpisodesFromSidebar(doc: Document, seriesTitle: String = ""): List<Episode> {
         println("ShoffreeProvider: Extracting episodes from sidebar for \"$seriesTitle\"")
         val episodes = mutableListOf<Episode>()
-        
-        doc.select("#playlist-list .playlist-item[data-ep-id]").forEach { epLink ->
+
+        // New layout: plain playlist links (no data-ep-id / data-ep attributes),
+        // e.g. <a href="/watch/..." class="playlist-item" title="...">.
+        doc.select("#playlist-list .playlist-item").forEach { epLink ->
             val epUrl = epLink.attr("href").ifBlank {
                 println("ShoffreeProvider: Skipping sidebar item with no href")
                 return@forEach
             }
+            if (epUrl.contains("/season/") || epUrl.contains("/serie/")) return@forEach
+
+            val epTitle = epLink.selectFirst("h4, .item-meta h4")?.text()?.trim()
+                ?: epLink.attr("title").trim()
+                ?: ""
+
             val epNum = epLink.attr("data-ep").toIntOrNull()
-            if (epNum == null) {
-                println("ShoffreeProvider: Skipping sidebar item with no data-ep: ${epUrl.takeLast(60)}")
-                return@forEach
-            }
-            val epId = epLink.attr("data-ep-id")
-            val epTitle = epLink.selectFirst("h4, .item-meta h4")?.text() ?: "الحلقة $epNum"
+                ?: Regex("""(?:الحلقة|حلقة|episode)[-_ ]?(\d+)""", RegexOption.IGNORE_CASE)
+                    .find(epTitle + " " + epUrl)?.groupValues?.get(1)?.toIntOrNull()
+                ?: (episodes.size + 1)
+
             val epPoster = epLink.selectFirst("img")?.attr("src") ?: ""
-            
-            println("ShoffreeProvider: Episode #$epNum (id=$epId): \"$epTitle\" -> ${epUrl.takeLast(60)}")
-            
+
+            println("ShoffreeProvider: Episode #$epNum: \"$epTitle\" -> ${epUrl.takeLast(60)}")
+
             episodes.add(newEpisode(epUrl) {
-                this.name = epTitle
+                this.name = epTitle.ifBlank { "الحلقة $epNum" }
                 this.episode = epNum
                 this.season = 1
                 this.posterUrl = epPoster
             })
         }
-        
+
         println("ShoffreeProvider: Sidebar yielded ${episodes.size} episodes for \"$seriesTitle\"")
-        return episodes.sortedBy { it.episode ?: 0 }
+        return episodes.distinctBy { it.data }.sortedBy { it.episode ?: 0 }
     }
 
     private suspend fun loadWatchPage(doc: Document, url: String): LoadResponse {
         println("ShoffreeProvider: loadWatchPage for $url")
-        val title = doc.selectFirst("title")?.text()?.split(" | ")?.firstOrNull() ?: ""
+        val title = doc.selectFirst("h1")?.text()?.trim()?.takeIf { it.isNotBlank() }
+            ?: doc.selectFirst("title")?.text()?.split(" | ")?.firstOrNull() ?: ""
         fun getPosterUrl(): String {
             val ogImage = doc.selectFirst("meta[property='og:image']")?.attr("content") ?: ""
             if (ogImage.isNotBlank() && 
@@ -924,6 +931,22 @@ class ShoffreeProvider : MainAPI() {
             return newTvSeriesLoadResponse(title, url, tvType, episodes) {
                 this.posterUrl = poster
                 this.plot = plot
+            }
+        }
+
+        // Watch pages of series episodes still carry the whole episode playlist in the
+        // sidebar - expose it so the user can pick a single episode instead of only
+        // getting the "Play Full Series" button.
+        if (url.contains("/watch/")) {
+            val playlistEpisodes = extractEpisodesFromSidebar(doc, title)
+            if (playlistEpisodes.size > 1) {
+                val isAnime = title.contains("انمي", ignoreCase = true) || title.contains("أنمي", ignoreCase = true)
+                val tvType = if (isAnime) TvType.Anime else TvType.TvSeries
+                println("ShoffreeProvider: watch page with ${playlistEpisodes.size} playlist episodes, returning series")
+                return newTvSeriesLoadResponse(title, url, tvType, playlistEpisodes) {
+                    this.posterUrl = poster
+                    this.plot = plot
+                }
             }
         }
 
@@ -1166,12 +1189,14 @@ class ShoffreeProvider : MainAPI() {
     private suspend fun tryDirectDecryption(streemUrl: String, watchUrl: String, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit): Boolean {
         try {
             println("ShoffreeProvider: Trying direct decryption for $streemUrl")
-            val response = app.get(streemUrl, headers = mapOf(
-                "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                "Referer" to mainUrl
-            ))
-            println("ShoffreeProvider: GET streem status=${response.code} length=${response.text.length}")
-            val responseText = response.text
+            // The streem endpoint lives on the same Cloudflare-protected domain, so fetch
+            // it through the verified WebView session first.
+            val responseText = (webFetch(streemUrl)
+                ?: app.get(streemUrl, headers = mapOf(
+                    "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                    "Referer" to mainUrl
+                )).text)
+            println("ShoffreeProvider: GET streem length=${responseText.length}")
 
             if (responseText.isBlank()) {
                 println("ShoffreeProvider: EMPTY response from streem endpoint")
@@ -1267,19 +1292,19 @@ class ShoffreeProvider : MainAPI() {
 
             for (serverNum in 1..3) {
                 try {
-                    val response = app.post(
-                        apiUrl,
-                        data = mapOf("key" to key, "server" to serverNum.toString()),
-                        headers = mapOf(
-                            "Referer" to streemUrl,
-                            "X-Requested-With" to "XMLHttpRequest",
-                            "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-                        )
-                    )
-                    println("ShoffreeProvider: Sources API server $serverNum status=${response.code}")
+                    val postBody = "key=" + URLEncoder.encode(key, "UTF-8") + "&server=" + serverNum
+                    val jsonText = (webFetch(apiUrl, postBody)
+                        ?: app.post(
+                            apiUrl,
+                            data = mapOf("key" to key, "server" to serverNum.toString()),
+                            headers = mapOf(
+                                "Referer" to streemUrl,
+                                "X-Requested-With" to "XMLHttpRequest",
+                                "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+                            )
+                        ).text)
+                    println("ShoffreeProvider: Sources API server $serverNum len=${jsonText.length}")
 
-                    if (!response.isSuccessful) continue
-                    val jsonText = response.text
                     if (jsonText.isBlank()) continue
 
                     val json = JSONObject(jsonText)
