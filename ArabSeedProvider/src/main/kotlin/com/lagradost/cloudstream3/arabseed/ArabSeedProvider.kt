@@ -127,7 +127,11 @@ class ArabSeedProvider : MainAPI() {
 
     override suspend fun load(url: String): LoadResponse {
         val doc = safeGet(url)
-        val seriesLink = doc.selectFirst("a[href*='/series/']")?.attr("href")?.let { fixUrl(it) }
+        val seriesLink = doc.select("a[href*='/series/']")
+            .firstOrNull { a ->
+                val href = fixUrl(a.attr("href")).trimEnd('/')
+                href.contains("/series/") && a.parents().none { it.tagName() == "header" || it.tagName() == "nav" }
+            }?.attr("href")?.let { fixUrl(it) }
         val targetUrl = seriesLink ?: url
         val targetDoc = if (seriesLink != null && seriesLink != url) safeGet(seriesLink, url) else doc
 
@@ -138,13 +142,12 @@ class ArabSeedProvider : MainAPI() {
         val seasonTabs = targetDoc.select("#seasons__list li[data-season], .seasons__list li[data-season], li[data-season]")
         val isMovie = seasonTabs.isEmpty() && !targetUrl.contains("/series/") && !url.contains("مسلسل")
 
-        val posterUrl = targetDoc.selectFirst(".images__loader img")?.attr("data-src")
-            ?: targetDoc.selectFirst(".poster__single img")?.attr("src")
-            ?: targetDoc.selectFirst(".poster__single img")?.attr("data-src")
-            ?: targetDoc.selectFirst(".poster img")?.attr("data-src")
-            ?: targetDoc.selectFirst(".single__poster img")?.attr("data-src")
-            ?: targetDoc.selectFirst("img[data-src]")?.attr("data-src")
-            ?: doc.selectFirst("img[data-src]")?.attr("data-src")
+        val posterUrl = targetDoc.selectFirst(".poster__single img")?.let { it.attr("data-src").ifEmpty { it.attr("src") } }
+            ?: targetDoc.selectFirst(".images__loader img")?.let { it.attr("data-src").ifEmpty { it.attr("src") } }
+            ?: targetDoc.selectFirst(".poster img")?.let { it.attr("data-src").ifEmpty { it.attr("src") } }
+            ?: targetDoc.selectFirst(".single__poster img")?.let { it.attr("data-src").ifEmpty { it.attr("src") } }
+            ?: targetDoc.selectFirst("meta[property='og:image']")?.attr("content")
+            ?: doc.selectFirst("meta[property='og:image']")?.attr("content")
 
         val synopsis = targetDoc.select(".single__contents").text()
             .replace("قصة العرض :", "")

@@ -77,7 +77,18 @@ class EgyDeadProvider : MainAPI() {
     @Volatile
     private var resolvedOrigin: String? = null
 
+    @Volatile
+    private var lastSolvedUa: String? = null
+
     private fun currentOrigin(): String = resolvedOrigin ?: mainUrl
+
+    private fun getPosterHeaders(): Map<String, String> {
+        val origin = currentOrigin()
+        val map = mutableMapOf("Referer" to "$origin/")
+        lastSolvedUa?.let { map["User-Agent"] = it }
+        cfCookieHeader(origin)?.let { map["Cookie"] = it }
+        return map
+    }
 
     private fun hasCfClearance(targetUrl: String = currentOrigin()): Boolean {
         return cfCookieHeader(targetUrl) != null
@@ -182,6 +193,7 @@ class EgyDeadProvider : MainAPI() {
                 val rawUa = settings.userAgentString ?: ""
                 val cleanUa = androidChromeUserAgent(rawUa)
                 settings.userAgentString = cleanUa
+                lastSolvedUa = cleanUa
                 Log.d(cfTag, "WebView init: rawUA='$rawUa'")
                 Log.d(cfTag, "WebView init: cleanUA='$cleanUa'")
                 settings.mediaPlaybackRequiresUserGesture = false
@@ -580,8 +592,9 @@ class EgyDeadProvider : MainAPI() {
         if (title.isEmpty()) return null
         
         val posterUrl = link.selectFirst("img")?.let {
-            it.attr("data-src").ifEmpty { it.attr("src") }
-        } ?: ""
+            it.attr("data-lazy-src").ifEmpty { it.attr("data-src").ifEmpty { it.attr("src") } }
+        }?.let { if (it.startsWith("//")) "https:$it" else if (it.startsWith("/")) "${currentOrigin()}$it" else it } ?: ""
+        val pHeaders = getPosterHeaders()
         
         val isAnimeOrCartoon = href.contains("انمي") || href.contains("anime") || href.contains("كرتون") || href.contains("cartoon") || rawTitle.contains("انمي") || rawTitle.contains("كرتون")
         val isSeries = href.contains("/serie/") || href.contains("/season/") || href.contains("/episode/")
@@ -595,17 +608,20 @@ class EgyDeadProvider : MainAPI() {
             TvType.Anime -> {
                 newAnimeSearchResponse(title, href, TvType.Anime) {
                     this.posterUrl = posterUrl
+                    this.posterHeaders = pHeaders
                     this.addDubStatus(dubExist = isDub, subExist = isSub)
                 }
             }
             TvType.TvSeries -> {
                 newTvSeriesSearchResponse(title, href, TvType.TvSeries) {
                     this.posterUrl = posterUrl
+                    this.posterHeaders = pHeaders
                 }
             }
             else -> {
                 newMovieSearchResponse(title, href, TvType.Movie) {
                     this.posterUrl = posterUrl
+                    this.posterHeaders = pHeaders
                 }
             }
         }
@@ -702,9 +718,10 @@ class EgyDeadProvider : MainAPI() {
 
         val isMovie = !url.contains("/serie/") && !url.contains("/season/") && !url.contains("/episode/")
 
-        val posterUrl = doc.selectFirst("div.single-thumbnail img, div.Poster img")?.let { 
-            it.attr("data-src").ifEmpty { it.attr("src") } 
-        } ?: ""
+        val posterUrl = doc.selectFirst("div.single-thumbnail img, div.Poster img")?.let {
+            it.attr("data-lazy-src").ifEmpty { it.attr("data-src").ifEmpty { it.attr("src") } }
+        }?.let { if (it.startsWith("//")) "https:$it" else if (it.startsWith("/")) "${currentOrigin()}$it" else it } ?: ""
+        val pHeaders = getPosterHeaders()
         
         val synopsis = doc.select("div.extra-content").find { it.text().contains("القصه") || it.text().contains("القصة") }?.selectFirst("p")?.text() 
             ?: doc.selectFirst("div.Story p")?.text() ?: ""
@@ -717,6 +734,7 @@ class EgyDeadProvider : MainAPI() {
         if (isMovie) {
             return newMovieLoadResponse(title, url, TvType.Movie, url) {
                 this.posterUrl = posterUrl
+                this.posterHeaders = pHeaders
                 this.plot = synopsis
                 this.tags = tags
                 this.year = year
@@ -824,6 +842,7 @@ class EgyDeadProvider : MainAPI() {
         if (isAnimeOrCartoon || hasBothVariants) {
             return newAnimeLoadResponse(title, url, if (isAnimeOrCartoon) TvType.Anime else TvType.TvSeries) {
                 this.posterUrl = posterUrl
+                this.posterHeaders = pHeaders
                 this.tags = tags
                 this.plot = synopsis
                 this.year = year
@@ -848,6 +867,7 @@ class EgyDeadProvider : MainAPI() {
                 combinedEpisodes
             ) {
                 this.posterUrl = posterUrl
+                this.posterHeaders = pHeaders
                 this.tags = tags
                 this.plot = synopsis
                 this.year = year
