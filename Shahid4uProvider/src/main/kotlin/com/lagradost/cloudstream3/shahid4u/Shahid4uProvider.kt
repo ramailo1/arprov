@@ -80,6 +80,11 @@ class Shahid4uProvider : MainAPI() {
     @Volatile
     private var lastSeenUrl: String? = null
 
+    // The origin the solved WebView is actually on (mirrors redirect a lot: .online -> .rest -> .cam).
+    // fetch() from that page can only reach the same origin without CORS errors.
+    @Volatile
+    private var solvedOrigin: String? = null
+
     private val fetchMutex = Mutex()
 
     /**
@@ -215,6 +220,7 @@ class Shahid4uProvider : MainAPI() {
                         lastSeenUrl = url
                         Regex("""^https?://[^/]+""").find(url)?.value?.let { origin ->
                             if (origin.contains("shahid", ignoreCase = true)) {
+                                solvedOrigin = origin
                                 updateMainUrl(origin)
                             }
                         }
@@ -353,6 +359,13 @@ class Shahid4uProvider : MainAPI() {
     private suspend fun webFetch(url: String, postBody: String? = null, timeoutMs: Long = 90_000): String? {
         return fetchMutex.withLock {
             val webView = ensureSolverWebView() ?: return null
+            // fetch() runs in the solved WebView's page context: keep the request on the
+            // same origin as that page, otherwise the browser blocks it with a CORS
+            // "TypeError: Failed to fetch".
+            val fetchUrl = solvedOrigin?.let { origin ->
+                if (url.startsWith(origin)) url
+                else "$origin/" + url.substringAfter("://").substringAfter("/", "")
+            } ?: url
             withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine { cont ->
                     val finished = AtomicBoolean(false)
@@ -362,20 +375,20 @@ class Shahid4uProvider : MainAPI() {
                         handler.removeCallbacksAndMessages(null)
                         solverBridgeHandler = null
                         if (rawResult != null && rawResult.startsWith("__ERR__:")) {
-                            Log.e(cfTag, "webFetch JS error: url=$url err=${rawResult.removePrefix("__ERR__:")}")
+                            Log.e(cfTag, "webFetch JS error: url=$fetchUrl err=${rawResult.removePrefix("__ERR__:")}")
                             if (cont.isActive) cont.resume(null)
                             return
                         }
                         val challenge = rawResult != null && isChallengeHtml(rawResult)
                         val result = if (challenge) {
-                            Log.w(cfTag, "webFetch got challenge HTML! dropping WebView. url=$url")
+                            Log.w(cfTag, "webFetch got challenge HTML! dropping WebView. url=$fetchUrl")
                             val wv = solverWebView
                             solverWebView = null
                             runCatching { (wv?.parent as? ViewGroup)?.removeView(wv) }
                             runCatching { wv?.destroy() }
                             null
                         } else rawResult
-                        Log.d(cfTag, "webFetch done: url=$url method=${if (postBody == null) "GET" else "POST"} len=${result?.length ?: -1} challenge=$challenge")
+                        Log.d(cfTag, "webFetch done: url=$fetchUrl method=${if (postBody == null) "GET" else "POST"} len=${result?.length ?: -1} challenge=$challenge")
                         if (cont.isActive) cont.resume(result)
                     }
                     solverBridgeHandler = { html -> handler.post { finish(html) } }
@@ -385,12 +398,12 @@ class Shahid4uProvider : MainAPI() {
                         "{method:'POST',credentials:'include',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:" +
                             org.json.JSONObject.quote(postBody) + "}"
                     }
-                    val js = "(function(){fetch(" + org.json.JSONObject.quote(url) + "," + options +
+                    val js = "(function(){fetch(" + org.json.JSONObject.quote(fetchUrl) + "," + options +
                         ").then(function(r){return r.text()}).then(function(t){Shahid4uBridge.post(t)}).catch(function(e){Shahid4uBridge.post('__ERR__:'+String(e))});})()"
-                    Log.d(cfTag, "webFetch start: url=$url method=${if (postBody == null) "GET" else "POST"}")
+                    Log.d(cfTag, "webFetch start: url=$fetchUrl (requested $url) method=${if (postBody == null) "GET" else "POST"}")
                     webView.evaluateJavascript(js, null)
                     handler.postDelayed({
-                        Log.e(cfTag, "webFetch timeout after ${timeoutMs}ms: url=$url")
+                        Log.e(cfTag, "webFetch timeout after ${timeoutMs}ms: url=$fetchUrl")
                         finish(null)
                     }, timeoutMs)
                     cont.invokeOnCancellation { handler.post { finish(null) } }
