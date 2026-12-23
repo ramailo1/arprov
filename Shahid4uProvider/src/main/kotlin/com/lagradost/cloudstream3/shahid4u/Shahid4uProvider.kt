@@ -40,7 +40,7 @@ import kotlin.coroutines.resume
 
 class Shahid4uProvider : MainAPI() {
     override var lang = "ar"
-    override var mainUrl = "https://shahhiiid4u.online"
+    override var mainUrl = "https://shahid4u7.cam"
     override var name = "Shahid4u"
     override val usesWebView = true
     override val hasMainPage = true
