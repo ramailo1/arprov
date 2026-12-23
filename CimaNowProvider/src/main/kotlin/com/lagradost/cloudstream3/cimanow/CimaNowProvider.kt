@@ -239,6 +239,9 @@ class CimaNowProvider : MainAPI() {
                     if (url.isNullOrBlank()) return
                     gateLastUrl = url
                     Log.d(gateTag, "onPageFinished: $url")
+                    view?.evaluateJavascript(
+                        "(function(){try{return JSON.stringify({t:document.title,b:(document.body?document.body.innerText:'').slice(0,150)})}catch(e){return 'ERR'}})()"
+                    ) { v -> Log.d(gateTag, "page info: $v") }
                     val token = tokenFrom(url)
                     if (token != null) finishToken(token)
                 }
@@ -299,7 +302,9 @@ class CimaNowProvider : MainAPI() {
             }
 
             Log.d(gateTag, "dialog showing, loading $gateUrl")
-            webView.loadUrl(gateUrl, mapOf("Referer" to "https://cimanow.cc/"))
+            // No Referer on purpose: the gate blocks the request when it is loaded with
+            // one (a normal browser navigation of the URL sends none).
+            webView.loadUrl(gateUrl)
             dialog.show()
             handler.postDelayed(poll, 1000)
         }
