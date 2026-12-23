@@ -11,12 +11,38 @@ import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.cloudstream3.network.WebViewResolver
 import com.lagradost.cloudstream3.app
 import com.lagradost.nicehttp.requestCreator
+import android.annotation.SuppressLint
+import android.app.Dialog
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
 import android.util.Base64
+import android.util.Log
+import android.view.ViewGroup
+import android.webkit.ConsoleMessage
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
 import kotlin.text.Charsets
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -77,6 +103,206 @@ class CimaNowProvider : MainAPI() {
         val encodedHtml = String(decodedHtml1.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8)
 
         return Jsoup.parse(encodedHtml)
+    }
+
+    // ---------- Gate verification (interactive Cloudflare Turnstile) ----------
+    // The ad-gate in front of the player now requires solving a Turnstile captcha and
+    // redirects to the watching page with a token. A hidden WebView can never click the
+    // captcha, so we show a real WebView, let the user solve it, and wait until it lands
+    // on the tokenized watching URL.
+
+    private val gateTag = "CimaNowGate"
+    private val gateMutex = Mutex()
+    private var lastGateCancel = 0L
+
+    @Volatile
+    private var gateWebView: WebView? = null
+
+    @Volatile
+    private var gateLastUrl: String? = null
+
+    // Generous limit while the user solves the gate captcha.
+    override val loadLinksTimeoutMs: Long? = 10 * 60 * 1000
+
+    private val tokenUrlRegex = Regex("""cimanow\.[a-z]+/.+watching/?\?token=""", RegexOption.IGNORE_CASE)
+
+    private fun isGateWebViewAlive(): Boolean {
+        val wv = gateWebView ?: return false
+        val activity = CommonActivity.activity ?: return false
+        return wv.context === activity && !activity.isFinishing && !activity.isDestroyed
+    }
+
+    private fun androidChromeUserAgent(nativeUa: String): String {
+        return nativeUa
+            .replace("; wv", "")
+            .replace(Regex("""\s*Version/\d+(?:\.\d+)*"""), "")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
+
+    private suspend fun solveGate(gateUrl: String): String? {
+        gateMutex.withLock {
+            val elapsed = System.currentTimeMillis() - lastGateCancel
+            if (elapsed < 60_000L) return null
+            val token = showGateDialog(gateUrl)
+            if (token == null) lastGateCancel = System.currentTimeMillis()
+            return token
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private suspend fun showGateDialog(gateUrl: String): String? = withContext(Dispatchers.Main) {
+        val activity = CommonActivity.activity ?: return@withContext null
+        return@withContext suspendCancellableCoroutine { cont ->
+            val finished = AtomicBoolean(false)
+            var pollCount = 0
+            val webView = WebView(activity).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.databaseEnabled = true
+                settings.setSupportMultipleWindows(true)
+                settings.javaScriptCanOpenWindowsAutomatically = true
+                settings.userAgentString = androidChromeUserAgent(settings.userAgentString ?: "")
+                settings.mediaPlaybackRequiresUserGesture = false
+                CookieManager.getInstance().setAcceptCookie(true)
+                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            }
+
+            val handler = Handler(Looper.getMainLooper())
+            val dialog = Dialog(activity)
+
+            fun tokenFrom(url: String?): String? {
+                if (url == null) return null
+                return url.takeIf { tokenUrlRegex.containsMatchIn(it) }
+            }
+
+            fun finishToken(url: String?) {
+                if (!finished.compareAndSet(false, true)) return
+                handler.removeCallbacksAndMessages(null)
+                if (url != null) {
+                    gateLastUrl = url
+                    gateWebView = webView
+                } else {
+                    runCatching { (webView.parent as? ViewGroup)?.removeView(webView) }
+                    runCatching { webView.destroy() }
+                }
+                runCatching { dialog.dismiss() }
+                if (cont.isActive) cont.resume(url)
+            }
+
+            webView.webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                    if (consoleMessage != null) {
+                        Log.d(gateTag, "JS ${consoleMessage.sourceId()}:${consoleMessage.lineNumber()} -> ${consoleMessage.message()}")
+                    }
+                    return super.onConsoleMessage(consoleMessage)
+                }
+
+                override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
+                    // The gate may open the player in a popup - capture its URL and keep the
+                    // navigation inside this dialog.
+                    val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                    val popup = WebView(view?.context ?: activity)
+                    popup.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(v: WebView?, request: WebResourceRequest?): Boolean {
+                            val u = request?.url?.toString() ?: return true
+                            gateLastUrl = u
+                            if (tokenFrom(u) != null) {
+                                finishToken(u)
+                            } else {
+                                webView.loadUrl(u)
+                            }
+                            return true
+                        }
+
+                        @Deprecated("Deprecated in Java")
+                        override fun shouldOverrideUrlLoading(v: WebView?, u: String?): Boolean {
+                            if (u == null) return true
+                            gateLastUrl = u
+                            if (tokenFrom(u) != null) {
+                                finishToken(u)
+                            } else {
+                                webView.loadUrl(u)
+                            }
+                            return true
+                        }
+                    }
+                    transport.webView = popup
+                    resultMsg.sendToTarget()
+                    return true
+                }
+            }
+
+            webView.webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    if (url.isNullOrBlank()) return
+                    gateLastUrl = url
+                    Log.d(gateTag, "onPageFinished: $url")
+                    val token = tokenFrom(url)
+                    if (token != null) finishToken(token)
+                }
+
+                override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                    super.onReceivedError(view, request, error)
+                    Log.e(gateTag, "onReceivedError: code=${error?.errorCode} isMain=${request?.isForMainFrame} url=${request?.url}")
+                }
+            }
+
+            val layout = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            val titleView = TextView(activity).apply {
+                text = "CimaNow - verification"
+                textSize = 18f
+                setPadding(40, 30, 40, 10)
+            }
+            val messageView = TextView(activity).apply {
+                text = "Please complete the verification below. It unlocks the video automatically."
+                textSize = 14f
+                setPadding(40, 0, 40, 20)
+            }
+            val cancelButton = Button(activity).apply {
+                text = "Cancel"
+                setOnClickListener { dialog.dismiss() }
+            }
+            layout.addView(titleView)
+            layout.addView(messageView)
+            layout.addView(webView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            layout.addView(cancelButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            dialog.setContentView(layout)
+            dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+
+            val poll = object : Runnable {
+                override fun run() {
+                    if (finished.get()) return
+                    pollCount++
+                    val token = tokenFrom(gateLastUrl)
+                    if (pollCount % 5 == 1) {
+                        Log.d(gateTag, "poll #$pollCount: lastUrl=$gateLastUrl")
+                    }
+                    if (token != null) {
+                        finishToken(token)
+                    } else {
+                        handler.postDelayed(this, 1000)
+                    }
+                }
+            }
+
+            dialog.setOnDismissListener {
+                if (!finished.get()) finishToken(null)
+            }
+            cont.invokeOnCancellation {
+                handler.post {
+                    handler.removeCallbacksAndMessages(null)
+                    runCatching { dialog.dismiss() }
+                    runCatching { webView.destroy() }
+                }
+            }
+
+            Log.d(gateTag, "dialog showing, loading $gateUrl")
+            webView.loadUrl(gateUrl, mapOf("Referer" to "https://cimanow.cc/"))
+            dialog.show()
+            handler.postDelayed(poll, 1000)
+        }
     }
 
     private fun decodeObfuscatedString(concatenated: String, lastNumber: Int): String {
@@ -408,22 +634,9 @@ class CimaNowProvider : MainAPI() {
                 val gateUrl = gateBtn?.attr("href")?.trim()
 
                 if (!gateUrl.isNullOrBlank()) {
-                    try {
-                        val resolver = WebViewResolver(Regex("""cimanow\.cc/.+/watching/\?token=|get-link\.php|blog-post\.html"""))
-                        resolver.resolveUsingWebView(
-                            requestCreator("GET", gateUrl, headers = mapOf("Referer" to mainPageUrl))
-                        )
-                        val blogRes = app.get(
-                            "https://rm.freex2line.online/2020/02/blog-post.html/",
-                            headers = mapOf("Referer" to "https://rm.freex2line.online/redirectingfree/")
-                        ).text
-                        val foundTokenUrl = Regex("""https?://cimanow\.cc[^\s"']+watching/\?token=[a-f0-9]{32,64}""").find(blogRes)?.value
-                        if (foundTokenUrl != null) {
-                            watchTokenUrl = foundTokenUrl
-                        }
-                    } catch (e: Exception) {
-                        // Fallback to direct watch URL
-                    }
+                    // Interactive WebView: the gate needs a Turnstile captcha and then
+                    // redirects to the tokenized watching URL.
+                    watchTokenUrl = solveGate(gateUrl)
                 }
             }
 
