@@ -1076,9 +1076,10 @@ class ShoffreeProvider : MainAPI() {
         println("ShoffreeProvider: Resolved stream URL: $streamUrl")
         
         try {
-            val watchRes = app.get(streamUrl, headers = mapOf("Referer" to mainUrl))
-            val watchHtml = watchRes.text
-            val watchDoc = watchRes.document
+            // Fetch through the verified WebView session when possible (Cloudflare blocks plain requests)
+            val watchHtml = webFetch(streamUrl)
+                ?: app.get(streamUrl, headers = mapOf("Referer" to mainUrl)).text
+            val watchDoc = Jsoup.parse(watchHtml, streamUrl)
 
             // 1. Look for button or input with key_token
             val keyToken = watchDoc.selectFirst("button[name='key_token'], input[name='key_token']")?.attr("value")
@@ -1090,15 +1091,15 @@ class ShoffreeProvider : MainAPI() {
             if (keyToken != null) {
                 println("ShoffreeProvider: Found keyToken=$keyToken, submitting POST")
                 try {
-                    val postResp = app.post(
-                        streamUrl,
-                        data = mapOf("key_token" to keyToken),
-                        headers = mapOf(
-                            "Referer" to streamUrl,
-                            "X-Requested-With" to "XMLHttpRequest"
-                        )
-                    )
-                    val postText = postResp.text
+                    val postText = webFetch(streamUrl, "key_token=" + URLEncoder.encode(keyToken, "UTF-8"))
+                        ?: app.post(
+                            streamUrl,
+                            data = mapOf("key_token" to keyToken),
+                            headers = mapOf(
+                                "Referer" to streamUrl,
+                                "X-Requested-With" to "XMLHttpRequest"
+                            )
+                        ).text
                     val iframeMatch = Regex("""(?:src=[\"']|src=\\?[\"'])(https?://[^\"'\\\\]*streem/watch/[^\"'\\\\]*)""").find(postText)
                     if (iframeMatch != null) {
                         streemUrl = iframeMatch.groupValues[1].replace("\\/", "/")
@@ -1132,7 +1133,7 @@ class ShoffreeProvider : MainAPI() {
         
         println("ShoffreeProvider: Loading watch page for iframe extraction")
         try {
-            val watchDoc = app.get(streamUrl).document
+            val watchDoc = Jsoup.parse(webFetch(streamUrl) ?: app.get(streamUrl).text, streamUrl)
             val iframeSrc = watchDoc.selectFirst("iframe[src]")?.attr("src") 
                 ?: watchDoc.selectFirst("meta[property='og:video:url']")?.attr("content")
                 ?: watchDoc.selectFirst("meta[itemprop='embedUrl']")?.attr("content")
