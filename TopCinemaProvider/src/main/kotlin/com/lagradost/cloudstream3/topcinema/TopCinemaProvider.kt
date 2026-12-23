@@ -21,7 +21,7 @@ import kotlinx.coroutines.sync.withPermit
 
 class TopCinemaProvider : MainAPI() {
     override var lang = "ar"
-    override var mainUrl = "https://topcinema.film"
+    override var mainUrl = "https://topcineema.guru"
     override var name = "TopCinema"
     override val usesWebView = true
     override val hasMainPage = true
@@ -244,7 +244,7 @@ class TopCinemaProvider : MainAPI() {
                 try {
                     val scripts = doc.select("script").joinToString("\n") { it.html() }
                     val ajaxtUrl = Regex("var AjaxtURL = \"(.*?)\";").find(scripts)?.groupValues?.get(1)
-                        ?: "https://topcima.online/wp-content/themes/Master%20Decode-TopCinema-2-1/Ajaxt/"
+                        ?: "$mainUrl/wp-content/themes/movies2023/Ajaxat/"
                     val postId = doc.select("input#shortlink").attr("value").split("?p=").lastOrNull()
                         ?: Regex("post_id: '(\\d+)'").find(doc.html())?.groupValues?.get(1)
                         ?: Regex("\"post_id\",\"(\\d+)\"").find(doc.html())?.groupValues?.get(1)
@@ -309,6 +309,8 @@ class TopCinemaProvider : MainAPI() {
 
         if (watchResponse != null && watchResponse.code == 200) {
             val doc = watchResponse.document
+            val resolvedOrigin = Regex("""^https?://[^/]+""").find(watchResponse.url)?.value ?: mainUrl
+            val resolvedWatchUrl = watchResponse.url.ifBlank { watchUrl }
             val activeIframeUrl = doc.selectFirst("div.player--iframe iframe, div.WatchIframe iframe, .player-embed iframe, iframe")?.attr("src") ?: ""
             if (activeIframeUrl.isNotEmpty()) {
                 safeExtract(activeIframeUrl, subtitleCallback, callback)
@@ -320,7 +322,7 @@ class TopCinemaProvider : MainAPI() {
                 ?: Regex("""id\s*:\s*['"]?(\d+)""").find(doc.html())?.groupValues?.get(1)
 
             if (postId != null && serverItems.isNotEmpty()) {
-                val ajaxUrl = "$mainUrl/wp-content/themes/movies2023/Ajaxat/Single/Server.php"
+                val ajaxUrl = "$resolvedOrigin/wp-content/themes/movies2023/Ajaxat/Single/Server.php"
                 for (li in serverItems) {
                     val serverIndex = li.attr("data-server")
                     if (serverIndex.isEmpty() || serverIndex == "0") continue
@@ -328,7 +330,7 @@ class TopCinemaProvider : MainAPI() {
                         val resp = app.post(
                             ajaxUrl,
                             data = mapOf("id" to postId, "i" to serverIndex),
-                            headers = headers + mapOf("Referer" to watchUrl, "X-Requested-With" to "XMLHttpRequest")
+                            headers = headers + mapOf("Referer" to resolvedWatchUrl, "X-Requested-With" to "XMLHttpRequest")
                         ).document
                         val iframeSrc = resp.selectFirst("iframe")?.attr("src")
                         if (!iframeSrc.isNullOrBlank()) {

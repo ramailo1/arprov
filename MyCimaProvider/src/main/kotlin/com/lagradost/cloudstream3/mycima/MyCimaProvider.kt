@@ -14,6 +14,7 @@ class MyCimaProvider : MainAPI() {
 
     // ---------- AUTO DOMAIN POOL ----------
     private val domainPool = listOf(
+        "https://mycima.fly",
         "https://mycima.gdn",
         "https://mycima.agency",
         "https://mycima.study"
@@ -824,18 +825,22 @@ class MyCimaProvider : MainAPI() {
             finalUrl = duplicationMatch.groupValues[1]
         }
 
-        // Handle slp_watch (Base64 encoded redirect)
-        if (finalUrl.contains("slp_watch=")) {
-            val slpMatch = Regex("""slp_watch=([a-zA-Z0-9+/=]+)""").find(finalUrl)
-            if (slpMatch != null) {
-                val base64Url = slpMatch.groupValues[1]
+        // Handle slp_watch / vidoneplayer (Base64 encoded redirect)
+        if (finalUrl.contains("slp_watch=") || finalUrl.contains("vidoneplayer=")) {
+            val b64Match = Regex("""(?:slp_watch|vidoneplayer)=([a-zA-Z0-9+/=_-]+)""").find(finalUrl)
+            if (b64Match != null) {
+                val base64Url = b64Match.groupValues[1]
+                    .replace('-', '+')
+                    .replace('_', '/')
+                    .let { if (it.length % 4 == 0) it else it + "=".repeat(4 - it.length % 4) }
                 try {
-                    val decodedUrl = String(android.util.Base64.decode(base64Url, android.util.Base64.DEFAULT))
-                    // println("DEBUG_MYCIMA: Decoded slp_watch URL: $decodedUrl")
-                    processUrl(decodedUrl, data, usedLinks, foundAtomic, subtitleCallback, callback)
-                    return
+                    val decodedUrl = String(android.util.Base64.decode(base64Url, android.util.Base64.DEFAULT)).trim()
+                    if (decodedUrl.startsWith("http") || decodedUrl.startsWith("//")) {
+                        processUrl(decodedUrl, data, usedLinks, foundAtomic, subtitleCallback, callback)
+                        return
+                    }
                 } catch (e: Exception) {
-                    // println("DEBUG_MYCIMA: Failed to decode slp_watch: ${e.message}")
+                    // ignore decode failure
                 }
             }
         }

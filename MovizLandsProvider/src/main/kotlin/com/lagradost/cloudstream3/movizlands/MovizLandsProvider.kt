@@ -16,7 +16,7 @@ import android.annotation.SuppressLint
 
 class MovizLandsProvider : MainAPI() {
     override var lang = "ar"
-    override var mainUrl = "https://www.moviz.land"
+    override var mainUrl = "https://movizland.show"
     override var name = "MovizLands"
     override val usesWebView = false
     override val hasMainPage = true
@@ -243,8 +243,16 @@ private fun getSeasonFromString(sName: String): Int {
                         val upbomDoc = app.get(url, referer = mainUrl).document
                         upbomDoc.select("source[src]").forEach { source ->
                             val src = source.attr("src")
-                            val size = source.attr("size").ifEmpty { "720" }
+                            val size = when {
+                                src.contains("2160p", true) -> "2160"
+                                src.contains("1080p", true) -> "1080"
+                                src.contains("720p", true) -> "720"
+                                src.contains("480p", true) -> "480"
+                                src.contains("360p", true) -> "360"
+                                else -> source.attr("size").ifEmpty { "720" }
+                            }
                             val quality = when (size) {
+                                "2160" -> Qualities.P2160.value
                                 "1080" -> Qualities.P1080.value
                                 "720" -> Qualities.P720.value
                                 "480" -> Qualities.P480.value
@@ -255,10 +263,14 @@ private fun getSeasonFromString(sName: String): Int {
                             if (src.contains("?h=")) {
                                 val h = src.substringAfter("?h=").substringBefore("&")
                                 try {
-                                    val host = String(android.util.Base64.decode(h, android.util.Base64.DEFAULT)).trim()
+                                    val paddedH = h.replace('-', '+').replace('_', '/').let {
+                                        val rem = it.length % 4
+                                        if (rem == 0) it else it + "=".repeat(4 - rem)
+                                    }
+                                    val host = String(android.util.Base64.decode(paddedH, android.util.Base64.DEFAULT)).trim()
                                     val path = src.substringAfter("upbom.cam").substringBefore("?h=")
                                     if (host.isNotEmpty() && path.isNotEmpty()) {
-                                        finalSrc = "http://$host$path"
+                                        finalSrc = "https://$host$path"
                                     }
                                 } catch (_: Exception) {}
                             }
