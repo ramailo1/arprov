@@ -77,6 +77,9 @@ class Shahid4uProvider : MainAPI() {
     @Volatile
     private var lastSolvedUa: String? = null
 
+    @Volatile
+    private var lastSeenUrl: String? = null
+
     private val fetchMutex = Mutex()
 
     /**
@@ -122,14 +125,12 @@ class Shahid4uProvider : MainAPI() {
     }
 
     private suspend fun ensureSolverWebView(): WebView? {
-        val alive = isSolverWebViewAlive()
-        val hasCf = hasCfClearance()
-        Log.d(cfTag, "ensureSolverWebView: alive=$alive hasCf=$hasCf mainUrl=$mainUrl")
-        if (alive && hasCf) return solverWebView
+        // Reuse the solved WebView whenever it is alive. The cf_clearance cookie can be
+        // invisible to CookieManager (bound to another mirror domain), but the WebView
+        // session itself is what we fetch with, so its liveness is what matters.
+        if (isSolverWebViewAlive()) return solverWebView
         manualSolveMutex.withLock {
-            val aliveLocked = isSolverWebViewAlive()
-            val hasCfLocked = hasCfClearance()
-            if (aliveLocked && hasCfLocked) {
+            if (isSolverWebViewAlive()) {
                 Log.d(cfTag, "ensureSolverWebView(locked): reusing solved WebView")
                 return solverWebView
             }
@@ -211,6 +212,7 @@ class Shahid4uProvider : MainAPI() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     if (!url.isNullOrBlank()) {
+                        lastSeenUrl = url
                         Regex("""^https?://[^/]+""").find(url)?.value?.let { origin ->
                             if (origin.contains("shahid", ignoreCase = true)) {
                                 updateMainUrl(origin)
@@ -300,17 +302,27 @@ class Shahid4uProvider : MainAPI() {
             }
 
             val poll = object : Runnable {
+                var loadedTicks = 0
                 override fun run() {
                     if (finished.get()) return
                     pollCount++
-                    val hasCf = hasCfClearance()
-                    if (pollCount % 5 == 1 || (pageLoaded.get() && hasCf)) {
-                        Log.d(cfTag, "poll #$pollCount: pageLoaded=${pageLoaded.get()} hasCf=$hasCf")
+                    val checkUrl = lastSeenUrl ?: mainUrl
+                    val hasCf = hasCfClearance(checkUrl)
+                    if (pageLoaded.get()) loadedTicks++
+                    if (pollCount % 5 == 1 || pageLoaded.get()) {
+                        Log.d(cfTag, "poll #$pollCount: pageLoaded=${pageLoaded.get()} loadedTicks=$loadedTicks hasCf=$hasCf checkUrl=$checkUrl")
                     }
-                    if (pageLoaded.get() && hasCf) {
-                        handler.postDelayed({ finishSuccess() }, 1500)
-                    } else {
-                        handler.postDelayed(this, 1000)
+                    when {
+                        pageLoaded.get() && hasCf ->
+                            handler.postDelayed({ finishSuccess() }, 1500)
+                        // Turnstile passed and the real page loaded, but the clearance cookie
+                        // is not visible to CookieManager (it can be bound to another mirror
+                        // domain). We fetch through this WebView, so its session is enough.
+                        pageLoaded.get() && loadedTicks >= 3 -> {
+                            Log.d(cfTag, "poll: page loaded without visible cf_clearance - accepting WebView session")
+                            handler.postDelayed({ finishSuccess() }, 500)
+                        }
+                        else -> handler.postDelayed(this, 1000)
                     }
                 }
             }

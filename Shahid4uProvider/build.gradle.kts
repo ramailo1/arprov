@@ -1,4 +1,4 @@
-version = 13
+version = 14
 cloudstream {
     authors = listOf( "ramailo1" )
     description = "Shahid4u Provider"
