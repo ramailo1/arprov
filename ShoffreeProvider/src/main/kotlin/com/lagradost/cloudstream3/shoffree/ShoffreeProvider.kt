@@ -1341,11 +1341,13 @@ class ShoffreeProvider : MainAPI() {
                                 else -> extractQualityFromUrl(file) ?: Qualities.Unknown.value
                             }
 
+                            val isHls = file.contains(".m3u8", true) || file.contains("/m3u8/", true) ||
+                                label.contains("HLS", true)
                             val link = newExtractorLink(
                                 name, 
                                 if (label.isNotBlank()) "Shoffree $label" else "Shoffree Server $serverNum", 
                                 file, 
-                                if (file.contains(".m3u8", true)) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                                if (isHls) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                             ) {
                                 this.quality = quality
                                 this.referer = mainUrl
