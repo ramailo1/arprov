@@ -1,5 +1,4 @@
-version = 3
-
+version = 4
 cloudstream {
     authors = listOf("extentuin")
     description = "Shoffree Arabic Streaming Provider"

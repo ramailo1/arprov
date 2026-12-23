@@ -1,6 +1,5 @@
 // use an integer for version numbers
-version = 13
-
+version = 14
 // Dependencies are needed for cloudstream to be able to fetch this extension
 cloudstream {
     // language can be found here: https://github.com/recloudstream/cloudstream/blob/master/app/src/main/java/com/lagradost/cloudstream3/ui/settings/SettingsGeneral.kt#L386-L439

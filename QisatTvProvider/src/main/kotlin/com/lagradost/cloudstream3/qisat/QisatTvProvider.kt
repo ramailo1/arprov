@@ -391,37 +391,39 @@ class QisatTvProvider : MainAPI() {
             }.map { (server, url) ->
                 async {
                     var found = false
-                    val fixedInnerSrc = url 
-                     if (fixedInnerSrc.contains("cdnplus.cyou") || fixedInnerSrc.contains("cdnplus.online")) {
-                        // Specific handling for CDNPlus
-                        try {
-                            val cdnResponse = app.get(fixedInnerSrc, referer = playerUrl).text
-                            if (cdnResponse.contains("eval(function(p,a,c,k,e,d)")) {
-                                 val packed = Regex("""eval\(function\(p,a,c,k,e,d\).*?\.split\('\|'\)\)\)""").find(cdnResponse)?.value
-                                 if (packed != null) {
-                                     val unpacked = runJS(packed.replace("eval", ""))
-                                     val m3u8 = Regex("""file:\s*["']([^"']+)["']""").find(unpacked)?.groupValues?.get(1)
-                                     if (m3u8 != null) {
-                                         callback(
-                                             newExtractorLink(
-                                                 "CdnPlus",
-                                                 "${server.name} (CdnPlus)",
-                                                 m3u8,
-                                                 ExtractorLinkType.M3U8
-                                             ) {
-                                                 this.referer = fixedInnerSrc
-                                                 this.quality = Qualities.Unknown.value
-                                             }
-                                         )
-                                         found = true
-                                     }
-                                 }
+                    val fixedInnerSrc = url
+
+                    // 1) Packed JS player (p.a.c.k.e.r) used by many hosts (cdnplus, arabveturk, ...)
+                    try {
+                        val playerText = app.get(fixedInnerSrc, referer = playerUrl, timeout = 15).text
+                        if (playerText.contains("eval(function(p,a,c,k,e,d)")) {
+                            val packed = Regex("""eval\(function\(p,a,c,k,e,d\).*?\.split\('\|'\)\)\)""").find(playerText)?.value
+                            if (packed != null) {
+                                val unpacked = runJS(packed.replace("eval", ""))
+                                val stream = Regex("""file:\s*["']([^"']+)["']""").find(unpacked)?.groupValues?.get(1)
+                                    ?: Regex("""https?://[^"'\s]+\.(?:m3u8|mp4)[^"'\s]*""").find(unpacked)?.value
+                                if (!stream.isNullOrBlank()) {
+                                    callback(
+                                        newExtractorLink(
+                                            server.name,
+                                            "${server.name} (direct)",
+                                            stream,
+                                            if (stream.contains(".m3u8")) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
+                                        ) {
+                                            this.referer = fixedInnerSrc
+                                            this.quality = Qualities.Unknown.value
+                                        }
+                                    )
+                                    found = true
+                                }
                             }
-                        } catch (e: Exception) {
-                            // ignore
                         }
-                    } else {
-                        // Try to load extractors
+                    } catch (e: Exception) {
+                        // ignore
+                    }
+
+                    // 2) Fall back to registered extractors
+                    if (!found) {
                         val extractedLinks = mutableListOf<ExtractorLink>()
                         try {
                              loadExtractor(fixedInnerSrc, referer = playerUrl, subtitleCallback = subtitleCallback) { link ->
@@ -432,6 +434,10 @@ class QisatTvProvider : MainAPI() {
                         }
                         
                         extractedLinks.forEach { link ->
+                            // Skip ad / image junk that some players inject
+                            val lowerUrl = link.url.lowercase()
+                            if (lowerUrl.contains("tiktokcdn") || lowerUrl.contains("ad-site") ||
+                                lowerUrl.contains(".image") || lowerUrl.contains("/images/")) return@forEach
                             if (link.name.startsWith(link.source)) {
                                 val type = if (link.isM3u8) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                                 callback(

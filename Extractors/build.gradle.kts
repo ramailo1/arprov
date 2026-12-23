@@ -1,5 +1,4 @@
-version = 4
-
+version = 5
 cloudstream {
     description = "Advanced Arabic Extractors Collection - 29 extractors with encryption support, multi-quality support, and error handling"
     authors = listOf( "ImZaw", "ArabicDev" )

@@ -123,6 +123,16 @@ class ShoffreeProvider : MainAPI() {
         "$mainUrl/theater" to "المسرحيات"
     )
 
+    private suspend fun fetch(url: String): Document {
+        var doc = app.get(url).document
+        if (doc.select("title").text().contains("Just a moment", ignoreCase = true) ||
+            doc.selectFirst("#challenge-form, #challenge-running") != null
+        ) {
+            doc = app.get(url, interceptor = com.lagradost.cloudstream3.network.CloudflareKiller(), timeout = 120).document
+        }
+        return doc
+    }
+
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         println("ShoffreeProvider: getMainPage page=$page request=${request.name} data=${request.data}")
         val url = when {
@@ -131,7 +141,7 @@ class ShoffreeProvider : MainAPI() {
         }
         println("ShoffreeProvider: Fetching URL: $url")
         try {
-            val doc = app.get(url).document
+            val doc = fetch(url)
             val items = parseVideoGrid(doc)
             println("ShoffreeProvider: Parsed ${items.size} items from ${request.name} page $page")
             return newHomePageResponse(request.name, items)
@@ -147,7 +157,7 @@ class ShoffreeProvider : MainAPI() {
             val encodedQuery = URLEncoder.encode(query, "UTF-8")
             val url = "$mainUrl/search?query=$encodedQuery"
             println("ShoffreeProvider: Searching URL: $url")
-            val doc = app.get(url).document
+            val doc = fetch(url)
             val results = parseSearchResults(doc)
             println("ShoffreeProvider: Search found ${results.size} results")
             return results
@@ -295,7 +305,7 @@ class ShoffreeProvider : MainAPI() {
     override suspend fun load(url: String): LoadResponse {
         println("ShoffreeProvider: load url=$url")
         try {
-            val doc = app.get(url).document
+            val doc = fetch(url)
             
             return when {
                 url.contains("/movie/") -> loadMovie(doc, url)

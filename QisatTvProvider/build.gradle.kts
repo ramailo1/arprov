@@ -1,5 +1,4 @@
-version = 2
-
+version = 3
 cloudstream {
     authors = listOf("ramailo1")
     description = "QisatTv Provider (Working)"

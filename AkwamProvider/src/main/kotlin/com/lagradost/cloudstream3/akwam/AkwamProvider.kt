@@ -8,7 +8,7 @@ import org.jsoup.nodes.Element
 
 class AkwamProvider : MainAPI() {
     override var lang = "ar"
-    override var mainUrl = "https://akwams.org"
+    override var mainUrl = "https://akwams.my"
     override var name = "Akwam"
     override val usesWebView = false
     override val hasMainPage = true

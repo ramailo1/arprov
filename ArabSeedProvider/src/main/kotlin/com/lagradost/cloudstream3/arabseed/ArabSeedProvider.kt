@@ -11,7 +11,7 @@ import java.net.URLEncoder
 
 class ArabSeedProvider : MainAPI() {
     override var lang = "ar"
-    override var mainUrl = "https://arabseed.trade"
+    override var mainUrl = "https://arabseed.ing"
     override var name = "ArabSeed"
     override val usesWebView = true
     override val hasMainPage = true
@@ -43,7 +43,10 @@ class ArabSeedProvider : MainAPI() {
         )
         val res = app.get(url, timeout = 60, headers = headers)
         val title = res.document.select("title").text().lowercase()
-        return if (res.code == 403 || title.contains("just a moment") || title.contains("attention required")) {
+        val resPath = res.url.removePrefix(mainUrl).trim('/')
+        val gotHome = resPath.isEmpty() || resPath == "home"
+        val reqHome = url.removePrefix(mainUrl).trim('/').let { it.isEmpty() || it == "home" }
+        return if (res.code == 403 || title.contains("just a moment") || title.contains("attention required") || (gotHome && !reqHome)) {
             app.get(url, interceptor = cfKiller, timeout = 120, headers = headers).document
         } else {
             res.document
@@ -284,7 +287,12 @@ class ArabSeedProvider : MainAPI() {
     ): Boolean {
         val doc = safeGet(data)
         val watchUrl = doc.select(".watch__btn, a.watch__btn, a[href*='/watch']").attr("href")
-        val fullWatchUrl = if (watchUrl.isNotEmpty()) fixUrl(watchUrl) else (if (data.endsWith("/watch/")) data else "${data.removeSuffix("/")}/watch/")
+        val basePageUrl = data.substringBefore("/watch").trimEnd('/')
+        val fullWatchUrl = when {
+            watchUrl.isNotEmpty() -> fixUrl(watchUrl).let { if (it.endsWith("/watch")) "$it/" else it }
+            data.contains("/watch") -> "${data.trimEnd('/')}/"
+            else -> "$basePageUrl/watch/"
+        }
 
         val watchDoc = safeGet(fullWatchUrl, data)
 
