@@ -513,47 +513,37 @@ class ShoffreeProvider : MainAPI() {
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        println("ShoffreeProvider: getMainPage page=$page request=${request.name} data=${request.data}")
         val url = when {
             page == 1 -> request.data
             else -> "${request.data}/page/$page"
         }
-        println("ShoffreeProvider: Fetching URL: $url")
         try {
             val doc = fetch(url)
             val items = parseVideoGrid(doc)
-            println("ShoffreeProvider: Parsed ${items.size} items from ${request.name} page $page")
             return newHomePageResponse(request.name, items)
         } catch (e: Exception) {
-            println("ShoffreeProvider: ERROR in getMainPage: ${e.message}")
             return newHomePageResponse(request.name, emptyList())
         }
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
-        println("ShoffreeProvider: search query=$query")
         try {
             val encodedQuery = URLEncoder.encode(query, "UTF-8")
             val url = "$mainUrl/search?query=$encodedQuery"
-            println("ShoffreeProvider: Searching URL: $url")
             val doc = fetch(url)
             val results = parseSearchResults(doc)
-            println("ShoffreeProvider: Search found ${results.size} results")
             return results
         } catch (e: Exception) {
-            println("ShoffreeProvider: ERROR in search: ${e.message}")
             return emptyList()
         }
     }
 
     private fun parseJsonLd(doc: Document): List<SearchResponse> {
-        println("ShoffreeProvider: Attempting JSON-LD parsing")
         val script = doc.selectFirst("script[type='application/ld+json']") ?: return emptyList()
         
         try {
             val json = JSONObject(script.data())
             val graph = json.getJSONArray("@graph")
-            println("ShoffreeProvider: JSON-LD graph has ${graph.length()} objects")
             
             val items = mutableListOf<SearchResponse>()
             for (i in 0 until graph.length()) {
@@ -561,7 +551,6 @@ class ShoffreeProvider : MainAPI() {
                 if (obj.getString("@type") == "CollectionPage") {
                     val mainEntity = obj.optJSONObject("mainEntity") ?: continue
                     val itemList = mainEntity.optJSONArray("itemListElement") ?: continue
-                    println("ShoffreeProvider: Found ItemList with ${itemList.length()} items")
                     
                     for (j in 0 until itemList.length()) {
                         val listItem = itemList.getJSONObject(j)
@@ -585,24 +574,19 @@ class ShoffreeProvider : MainAPI() {
                     }
                 }
             }
-            println("ShoffreeProvider: JSON-LD parsed ${items.size} items")
             return items
         } catch (e: Exception) {
-            println("ShoffreeProvider: JSON-LD parsing failed: ${e.message}")
             return emptyList()
         }
     }
 
     private fun parseVideoGrid(doc: Document): List<SearchResponse> {
-        println("ShoffreeProvider: Parsing video grid HTML")
         val items = mutableListOf<SearchResponse>()
         
         val cards = doc.select(".shoffree-item, .card-item, .video-card, .shoffree-row, article[aria-label='post'], .video-result")
-        println("ShoffreeProvider: Found ${cards.size} cards via primary selectors")
         
         if (cards.isEmpty()) {
             val fallbackCards = doc.select("article a[href], .video-grid a[href], .video-card a[href]")
-            println("ShoffreeProvider: Fallback found ${fallbackCards.size} links")
             fallbackCards.forEach { link ->
                 val card = link.parent()?.parent() ?: return@forEach
                 parseCard(card, items)
@@ -613,7 +597,6 @@ class ShoffreeProvider : MainAPI() {
         
         val jsonLdItems = parseJsonLd(doc)
         if (jsonLdItems.isNotEmpty()) {
-            println("ShoffreeProvider: Adding ${jsonLdItems.size} items from JSON-LD")
             items.addAll(jsonLdItems)
         }
         
@@ -637,7 +620,6 @@ class ShoffreeProvider : MainAPI() {
             img != null -> img.attr("src")
             else -> ""
         }
-        println("ShoffreeProvider: parseCard poster=$poster title=\"${title.take(40)}\"")
         
         val channelName = card.selectFirst(".channel-name")?.text()?.lowercase() ?: ""
         val type = when {
@@ -664,7 +646,6 @@ class ShoffreeProvider : MainAPI() {
             else -> TvType.TvSeries
         }
 
-        println("ShoffreeProvider: parseCard type=$type anime=$isAnime tvType=$tvType title=\"${title.take(50)}\"")
         
         items.add(newMovieSearchResponse(title, link, tvType) {
             this.posterUrl = poster
@@ -672,17 +653,14 @@ class ShoffreeProvider : MainAPI() {
     }
 
     private fun parseSearchResults(doc: Document): List<SearchResponse> {
-        println("ShoffreeProvider: Parsing search results")
         val items = parseVideoGrid(doc)
         
         val chips = doc.select(".chips-container .chip")
-        println("ShoffreeProvider: Search page has ${chips.size} category chips")
         
         return items
     }
 
     override suspend fun load(url: String): LoadResponse {
-        println("ShoffreeProvider: load url=$url")
         try {
             val doc = fetch(url)
             
@@ -691,18 +669,15 @@ class ShoffreeProvider : MainAPI() {
                 url.contains("/serie/") -> loadSeries(doc, url)
                 url.contains("/watch/") -> loadWatchPage(doc, url)
                 else -> {
-                    println("ShoffreeProvider: Unsupported URL pattern: $url")
                     throw ErrorLoadingException("Unsupported URL: $url")
                 }
             }
         } catch (e: Exception) {
-            println("ShoffreeProvider: ERROR in load: ${e.message}")
             throw e
         }
     }
 
     private suspend fun loadMovie(doc: Document, url: String): LoadResponse {
-        println("ShoffreeProvider: Loading movie page")
         val title = doc.selectFirst("title")?.text()?.split(" | ")?.firstOrNull() ?: ""
         fun getPosterUrl(): String {
             val ogImage = doc.selectFirst("meta[property='og:image']")?.attr("content") ?: ""
@@ -744,7 +719,6 @@ class ShoffreeProvider : MainAPI() {
             if (id.isNotBlank() && slug.isNotBlank()) "$mainUrl/watch/movie/$id/$slug" else url
         }
         
-        println("ShoffreeProvider: Movie: $title ($year), watchUrl: $watchUrl")
         
         return newMovieLoadResponse(title, url, TvType.Movie, watchUrl) {
             this.posterUrl = poster
@@ -754,7 +728,6 @@ class ShoffreeProvider : MainAPI() {
     }
 
     private suspend fun loadSeries(doc: Document, url: String): LoadResponse {
-        println("ShoffreeProvider: loadSeries for $url")
         val title = doc.selectFirst("title")?.text()?.split(" | ")?.firstOrNull() ?: ""
         val poster = fixUrlNull(doc.selectFirst("meta[property='og:image']")?.attr("content")) ?: ""
         val plot = doc.selectFirst("meta[property='og:description']")?.attr("content") ?: ""
@@ -767,7 +740,6 @@ class ShoffreeProvider : MainAPI() {
                           it.text().contains("انيميشن", ignoreCase = true)
                       }
         val tvType = if (isAnime) TvType.Anime else TvType.TvSeries
-        println("ShoffreeProvider: Type=${if (isAnime) "Anime" else "TvSeries"}")
 
         val allEpisodes = mutableListOf<Episode>()
 
@@ -809,7 +781,6 @@ class ShoffreeProvider : MainAPI() {
                         eps.forEach { it.season = 1 }
                         allEpisodes.addAll(eps)
                     } catch (e: Exception) {
-                        println("ShoffreeProvider: Failed to fetch watch page sidebar: ${e.message}")
                     }
                 }
             } else {
@@ -828,14 +799,12 @@ class ShoffreeProvider : MainAPI() {
                             allEpisodes.addAll(eps)
                         }
                     } catch (e: Exception) {
-                        println("ShoffreeProvider: Failed to load season $seasonNum: ${e.message}")
                     }
                 }
             }
         }
 
         val sorted = allEpisodes.distinctBy { it.data }.sortedBy { (it.season ?: 1) * 10000 + (it.episode ?: 0) }
-        println("ShoffreeProvider: \"$title\" total=${sorted.size} episodes across seasons")
 
         return newTvSeriesLoadResponse(title, url, tvType, sorted) {
             this.posterUrl = poster
@@ -845,14 +814,12 @@ class ShoffreeProvider : MainAPI() {
     }
 
     private fun extractEpisodesFromSidebar(doc: Document, seriesTitle: String = ""): List<Episode> {
-        println("ShoffreeProvider: Extracting episodes from sidebar for \"$seriesTitle\"")
         val episodes = mutableListOf<Episode>()
 
         // New layout: plain playlist links (no data-ep-id / data-ep attributes),
         // e.g. <a href="/watch/..." class="playlist-item" title="...">.
         doc.select("#playlist-list .playlist-item").forEach { epLink ->
             val epUrl = epLink.attr("href").ifBlank {
-                println("ShoffreeProvider: Skipping sidebar item with no href")
                 return@forEach
             }
             if (epUrl.contains("/season/") || epUrl.contains("/serie/")) return@forEach
@@ -868,7 +835,6 @@ class ShoffreeProvider : MainAPI() {
 
             val epPoster = epLink.selectFirst("img")?.attr("src") ?: ""
 
-            println("ShoffreeProvider: Episode #$epNum: \"$epTitle\" -> ${epUrl.takeLast(60)}")
 
             episodes.add(newEpisode(epUrl) {
                 this.name = epTitle.ifBlank { "الحلقة $epNum" }
@@ -878,12 +844,10 @@ class ShoffreeProvider : MainAPI() {
             })
         }
 
-        println("ShoffreeProvider: Sidebar yielded ${episodes.size} episodes for \"$seriesTitle\"")
         return episodes.distinctBy { it.data }.sortedBy { it.episode ?: 0 }
     }
 
     private suspend fun loadWatchPage(doc: Document, url: String): LoadResponse {
-        println("ShoffreeProvider: loadWatchPage for $url")
         val title = doc.selectFirst("h1")?.text()?.trim()?.takeIf { it.isNotBlank() }
             ?: doc.selectFirst("title")?.text()?.split(" | ")?.firstOrNull() ?: ""
         fun getPosterUrl(): String {
@@ -931,13 +895,11 @@ class ShoffreeProvider : MainAPI() {
         val plot = doc.selectFirst("meta[property='og:description']")?.attr("content") ?: ""
 
         if (url.contains("/episode/")) {
-            println("ShoffreeProvider: Episode watch page, extracting sidebar episodes")
             val episodes = extractEpisodesFromSidebar(doc, title)
 
             val isAnime = title.contains("انمي", ignoreCase = true) ||
                           title.contains("أنمي", ignoreCase = true)
             val tvType = if (isAnime) TvType.Anime else TvType.TvSeries
-            println("ShoffreeProvider: ${episodes.size} episodes from sidebar, type=${if (isAnime) "Anime" else "TvSeries"}")
 
             return newTvSeriesLoadResponse(title, url, tvType, episodes) {
                 this.posterUrl = poster
@@ -953,7 +915,6 @@ class ShoffreeProvider : MainAPI() {
             if (playlistEpisodes.size > 1) {
                 val isAnime = title.contains("انمي", ignoreCase = true) || title.contains("أنمي", ignoreCase = true)
                 val tvType = if (isAnime) TvType.Anime else TvType.TvSeries
-                println("ShoffreeProvider: watch page with ${playlistEpisodes.size} playlist episodes, returning series")
                 return newTvSeriesLoadResponse(title, url, tvType, playlistEpisodes) {
                     this.posterUrl = poster
                     this.plot = plot
@@ -965,7 +926,6 @@ class ShoffreeProvider : MainAPI() {
         val isTheater = url.contains("/theater/")
         val isWrestling = url.contains("/wrestling/")
         val tvType = if (isMovie || isTheater || isWrestling) TvType.Movie else TvType.TvSeries
-        println("ShoffreeProvider: ${if (tvType == TvType.Movie) "Movie/Theater/Wrestling" else "Series"} watch page: \"$title\"")
 
         return newMovieLoadResponse(title, url, tvType, url) {
             this.posterUrl = poster
@@ -974,7 +934,6 @@ class ShoffreeProvider : MainAPI() {
     }
 
     private fun decryptShoffreePlayer(payload: String, key: String): String {
-        println("ShoffreeProvider: Decrypting payload length=${payload.length}, key=$key")
         val hexPairs = payload.chunked(2)
         val output = StringBuilder()
         for (i in hexPairs.indices) {
@@ -990,7 +949,6 @@ class ShoffreeProvider : MainAPI() {
             val links = mutableListOf<ExtractorLink>()
             val doc = Jsoup.parse(playerHtml)
             
-            println("ShoffreeProvider: Extracting video sources from player HTML (length=${playerHtml.length})")
             
             val sourceElements = doc.select("source[src], video[src], iframe[src]")
             val sourceTasks = sourceElements.map { el ->
@@ -1008,7 +966,6 @@ class ShoffreeProvider : MainAPI() {
                             this.referer = mainUrl
                             this.headers = streamHeaders()
                         }
-                        println("ShoffreeProvider: Found video source: $src quality=$quality")
                         link
                     } else null
                 }
@@ -1029,7 +986,6 @@ class ShoffreeProvider : MainAPI() {
                     this.referer = mainUrl
                     this.headers = streamHeaders()
                 }
-                println("ShoffreeProvider: Found video source in script: $src quality=$quality")
                 links.add(link)
             }
             
@@ -1048,7 +1004,6 @@ class ShoffreeProvider : MainAPI() {
                         this.referer = mainUrl
                         this.headers = streamHeaders()
                     }
-                    println("ShoffreeProvider: Found video source in data attr: $fullSrc quality=$quality")
                     links.add(link)
                 }
             }
@@ -1058,7 +1013,6 @@ class ShoffreeProvider : MainAPI() {
     }
 
     private suspend fun loadLinksViaWebView(url: String, callback: (ExtractorLink) -> Unit): Boolean {
-        println("ShoffreeProvider: WebView fallback for $url")
         try {
             val resolver = WebViewResolver(Regex("shoffree\\.sbs|streem\\.watch"))
             val request = requestCreator("GET", url, headers = mapOf(
@@ -1076,20 +1030,16 @@ class ShoffreeProvider : MainAPI() {
             ))
             val doc = cfRes.document
             
-            println("ShoffreeProvider: WebViewResolver secondary request status=${cfRes.code} for $url")
             
             if (cfRes.isSuccessful) {
                 val sources = extractVideoSourcesFromPlayer(doc.html())
                 if (sources.isNotEmpty()) {
                     sources.forEach { callback(it) }
-                    println("ShoffreeProvider: WebView found ${sources.size} sources")
                     return true
                 }
             }
-            println("ShoffreeProvider: WebView returned no sources")
             return false
         } catch (e: Exception) {
-            println("ShoffreeProvider: WebView fallback failed: ${e.message}")
             return false
         }
     }
@@ -1101,7 +1051,6 @@ class ShoffreeProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        println("ShoffreeProvider: loadLinks data=$data")
         
         val streamUrl = when {
             data.contains("/watch/") -> data
@@ -1110,7 +1059,6 @@ class ShoffreeProvider : MainAPI() {
             else -> data
         }
         
-        println("ShoffreeProvider: Resolved stream URL: $streamUrl")
         
         try {
             // Fetch through the verified WebView session when possible (Cloudflare blocks plain requests)
@@ -1126,7 +1074,6 @@ class ShoffreeProvider : MainAPI() {
 
             var streemUrl: String? = null
             if (keyToken != null) {
-                println("ShoffreeProvider: Found keyToken=$keyToken, submitting POST")
                 try {
                     val postText = webFetch(streamUrl, "key_token=" + URLEncoder.encode(keyToken, "UTF-8"))
                         ?: app.post(
@@ -1140,10 +1087,8 @@ class ShoffreeProvider : MainAPI() {
                     val iframeMatch = Regex("""(?:src=[\"']|src=\\?[\"'])(https?://[^\"'\\\\]*streem/watch/[^\"'\\\\]*)""").find(postText)
                     if (iframeMatch != null) {
                         streemUrl = iframeMatch.groupValues[1].replace("\\/", "/")
-                        println("ShoffreeProvider: Extracted streemUrl from POST: $streemUrl")
                     }
                 } catch (e: Exception) {
-                    println("ShoffreeProvider: POST key_token failed: ${e.message}")
                 }
             }
 
@@ -1160,15 +1105,12 @@ class ShoffreeProvider : MainAPI() {
             if (streemUrl != null) {
                 val success = tryDirectDecryption(streemUrl, streamUrl, subtitleCallback, callback)
                 if (success) {
-                    println("ShoffreeProvider: Direct decryption succeeded for $streemUrl")
                     return true
                 }
             }
         } catch (e: Exception) {
-            println("ShoffreeProvider: Error in primary streem flow: ${e.message}")
         }
         
-        println("ShoffreeProvider: Loading watch page for iframe extraction")
         try {
             val watchDoc = Jsoup.parse(webFetch(streamUrl) ?: app.get(streamUrl).text, streamUrl)
             val iframeSrc = watchDoc.selectFirst("iframe[src]")?.attr("src") 
@@ -1178,9 +1120,7 @@ class ShoffreeProvider : MainAPI() {
             if (iframeSrc != null) {
                 val fullIframeUrl = if (iframeSrc.startsWith("//")) "https:$iframeSrc" else iframeSrc
                 if (fullIframeUrl.contains(mainUrl.removePrefix("https://").removePrefix("http://"))) {
-                    println("ShoffreeProvider: Skipping internal iframe URL (same domain): $fullIframeUrl")
                 } else {
-                    println("ShoffreeProvider: Found iframe: $fullIframeUrl")
                     loadExtractor(fullIframeUrl, subtitleCallback, callback)
                     return true
                 }
@@ -1189,20 +1129,16 @@ class ShoffreeProvider : MainAPI() {
             val directSources = extractVideoSourcesFromPlayer(watchDoc.html())
             if (directSources.isNotEmpty()) {
                 directSources.forEach { callback(it) }
-                println("ShoffreeProvider: Found ${directSources.size} direct sources in watch page")
                 return true
             }
         } catch (e: Exception) {
-            println("ShoffreeProvider: Watch page load failed: ${e.message}")
         }
         
-        println("ShoffreeProvider: All strategies failed, trying WebView fallback")
         return loadLinksViaWebView(streamUrl, callback)
     }
 
     private suspend fun tryDirectDecryption(streemUrl: String, watchUrl: String, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit): Boolean {
         try {
-            println("ShoffreeProvider: Trying direct decryption for $streemUrl")
             // The streem endpoint lives on the same Cloudflare-protected domain, so fetch
             // it through the verified WebView session first.
             val responseText = (webFetch(streemUrl)
@@ -1210,46 +1146,34 @@ class ShoffreeProvider : MainAPI() {
                     "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
                     "Referer" to mainUrl
                 )).text)
-            println("ShoffreeProvider: GET streem length=${responseText.length}")
 
             if (responseText.isBlank()) {
-                println("ShoffreeProvider: EMPTY response from streem endpoint")
                 return false
             }
 
-            println("ShoffreeProvider: Response preview: ${responseText.take(300)}")
 
             val decodedHtml = decryptResponse(responseText)
             if (decodedHtml == null) {
-                println("ShoffreeProvider: decryptResponse returned null — check encryption pattern match")
                 return false
             }
 
             if (decodedHtml.isBlank()) {
-                println("ShoffreeProvider: Decrypted HTML is blank despite decryption succeeding")
                 return false
             }
 
-            println("ShoffreeProvider: Decrypted HTML length: ${decodedHtml.length}")
-            println("ShoffreeProvider: Decrypted preview: ${decodedHtml.take(300)}")
 
             val directSuccess = extractFromDecryptedHtml(decodedHtml, streemUrl, subtitleCallback, callback)
             if (directSuccess) {
-                println("ShoffreeProvider: Direct extraction succeeded for $streemUrl")
                 return true
             }
             
-            println("ShoffreeProvider: Direct extraction failed, trying AJAX API via /sources/ endpoint")
             val apiSuccess = fetchSourcesViaApi(decodedHtml, streemUrl, subtitleCallback, callback)
             if (apiSuccess) {
-                println("ShoffreeProvider: AJAX API succeeded for $streemUrl")
                 return true
             }
             
-            println("ShoffreeProvider: All direct strategies failed for $streemUrl")
             return false
         } catch (e: Exception) {
-            println("ShoffreeProvider: Direct decryption failed: ${e.message}")
             e.printStackTrace()
             return false
         }
@@ -1260,7 +1184,6 @@ class ShoffreeProvider : MainAPI() {
         if (payloadMatch != null) {
             val key = payloadMatch.groupValues[1]
             val payload = payloadMatch.groupValues[2]
-            println("ShoffreeProvider: Primary pattern — key=$key payload_len=${payload.length}")
             val decryptedHex = decryptShoffreePlayer(payload, key)
             val decodedBytes = Base64.decode(decryptedHex, Base64.DEFAULT)
             return String(decodedBytes, Charsets.UTF_8)
@@ -1294,14 +1217,11 @@ class ShoffreeProvider : MainAPI() {
             val keyMatch = Regex("""\bKEY\s*=\s*'([^']+)'""").find(decodedHtml)
                 ?: Regex("""\bKEY\s*=\s*"([^"]+)"""").find(decodedHtml)
             if (keyMatch == null) {
-                println("ShoffreeProvider: No KEY found in decrypted HTML for AJAX API")
                 return false
             }
             val key = keyMatch.groupValues[1]
-            println("ShoffreeProvider: Extracted KEY=$key for AJAX API")
 
             val apiUrl = streemUrl.replace("/watch/", "/sources/")
-            println("ShoffreeProvider: POST to sources API: $apiUrl")
             var found = false
 
             for (serverNum in 1..3) {
@@ -1317,14 +1237,12 @@ class ShoffreeProvider : MainAPI() {
                                 "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
                             )
                         ).text)
-                    println("ShoffreeProvider: Sources API server $serverNum len=${jsonText.length}")
 
                     if (jsonText.isBlank()) continue
 
                     val json = JSONObject(jsonText)
                     val sources = json.optJSONArray("sources")
                     if (sources != null && sources.length() > 0) {
-                        println("ShoffreeProvider: Server $serverNum found ${sources.length()} sources")
                         for (i in 0 until sources.length()) {
                             val source = sources.getJSONObject(i)
                             val file = source.optString("file", "")
@@ -1370,12 +1288,10 @@ class ShoffreeProvider : MainAPI() {
                         }
                     }
                 } catch (e: Exception) {
-                    println("ShoffreeProvider: Error fetching server $serverNum: ${e.message}")
                 }
             }
             return found
         } catch (e: Exception) {
-            println("ShoffreeProvider: fetchSourcesViaApi failed: ${e.message}")
             return false
         }
     }
@@ -1383,14 +1299,12 @@ class ShoffreeProvider : MainAPI() {
     private suspend fun followEmbedIframes(html: String, referer: String, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit): Boolean {
         val doc = Jsoup.parse(html)
         val iframes = doc.select("iframe[src]")
-        println("ShoffreeProvider: Found ${iframes.size} iframes in decrypted HTML")
         
         var found = false
         for (iframe in iframes) {
             val src = iframe.attr("src")
             if (src.isBlank()) continue
             val fullSrc = if (src.startsWith("//")) "https:$src" else if (src.startsWith("/")) "$mainUrl$src" else src
-            println("ShoffreeProvider: Following iframe: $fullSrc")
             
             val success = handleEmbedUrl(fullSrc, referer, subtitleCallback, callback)
             if (success) found = true
@@ -1401,10 +1315,8 @@ class ShoffreeProvider : MainAPI() {
 
     private suspend fun handleEmbedUrl(url: String, referer: String, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit): Boolean {
         try {
-            println("ShoffreeProvider: Handling embed URL: $url")
             val isInternal = url.contains(mainUrl.removePrefix("https://").removePrefix("http://")) || url.startsWith("/")
             if (!isInternal) {
-                println("ShoffreeProvider: External iframe $url, delegating to loadExtractor")
                 loadExtractor(url, subtitleCallback, callback)
                 return true
             }
@@ -1413,14 +1325,12 @@ class ShoffreeProvider : MainAPI() {
             
             val decoded = decryptResponse(responseText)
             if (decoded != null) {
-                println("ShoffreeProvider: Nested decryption succeeded for $url")
                 return extractFromDecryptedHtml(decoded, url, subtitleCallback, callback)
             }
             
             val sources = extractVideoSourcesFromPlayer(responseText)
             if (sources.isNotEmpty()) {
                 sources.forEach { callback(it) }
-                println("ShoffreeProvider: Found ${sources.size} sources from embed $url")
                 return true
             }
             
@@ -1429,14 +1339,11 @@ class ShoffreeProvider : MainAPI() {
             if (nestedIframe != null) {
                 val nestedSrc = nestedIframe.attr("src")
                 val fullNestedSrc = if (nestedSrc.startsWith("//")) "https:$nestedSrc" else nestedSrc
-                println("ShoffreeProvider: Following nested iframe: $fullNestedSrc")
                 return handleEmbedUrl(fullNestedSrc, url, subtitleCallback, callback)
             }
             
-            println("ShoffreeProvider: No sources found in embed $url")
             return false
         } catch (e: Exception) {
-            println("ShoffreeProvider: Embed URL $url failed: ${e.message}")
             return false
         }
     }
@@ -1497,12 +1404,10 @@ class ShoffreeProvider : MainAPI() {
                     ?: getContextFromClass("com.lagradost.cloudstream3.AcraApplication")
                 
                 if (context == null) {
-                    println("ShoffreeProvider: WebView context not found.")
                     continuation.resume(null)
                     return@post
                 }
                 
-                println("ShoffreeProvider: WebView initialized. Preparing to load URL: $url with referer $referer")
                 val wv = WebView(context)
                 val cookieManager = CookieManager.getInstance()
                 cookieManager.setAcceptCookie(true)
@@ -1519,7 +1424,6 @@ class ShoffreeProvider : MainAPI() {
                 }
 
                 val probe = ShoffreeProbe { mediaUrl ->
-                    println("ShoffreeProvider: Probe resolved media => $mediaUrl")
                     val quality = extractQualityFromUrl(mediaUrl) ?: Qualities.Unknown.value
                     GlobalScope.launch(Dispatchers.IO) {
                         val link = newExtractorLink(
@@ -1533,7 +1437,6 @@ class ShoffreeProvider : MainAPI() {
                         }
                         callback(link)
                         if (continuation.isActive) {
-                            println("ShoffreeProvider: WebView media found. Resuming coroutine.")
                             continuation.resume(wv)
                         }
                     }
@@ -1543,7 +1446,6 @@ class ShoffreeProvider : MainAPI() {
                 wv.webChromeClient = object : WebChromeClient() {
                     override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
                         if (consoleMessage != null) {
-                            println("ShoffreeProvider: WebView Console [${consoleMessage.messageLevel()}]: ${consoleMessage.message()} at ${consoleMessage.sourceId()}:${consoleMessage.lineNumber()}")
                         }
                         return super.onConsoleMessage(consoleMessage)
                     }
@@ -1551,13 +1453,11 @@ class ShoffreeProvider : MainAPI() {
 
                 wv.webViewClient = object : WebViewClient() {
                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                        println("ShoffreeProvider: WebView started loading: $url")
                         super.onPageStarted(view, url, favicon)
                         view?.evaluateJavascript(buildJwHookScript(), null)
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
-                        println("ShoffreeProvider: WebView finished loading: $url")
                         super.onPageFinished(view, url)
                         view?.evaluateJavascript(buildJwHookScript(), null)
                     }
@@ -1569,7 +1469,6 @@ class ShoffreeProvider : MainAPI() {
                         description: String?,
                         failingUrl: String?
                     ) {
-                        println("ShoffreeProvider: WebView error code $errorCode: $description (failing URL: $failingUrl)")
                         super.onReceivedError(view, errorCode, description, failingUrl)
                     }
 
@@ -1580,7 +1479,6 @@ class ShoffreeProvider : MainAPI() {
                     ) {
                         val reqUrl = request?.url?.toString()
                         val statusCode = errorResponse?.statusCode
-                        println("ShoffreeProvider: WebView HTTP error $statusCode for URL: $reqUrl")
                         super.onReceivedHttpError(view, request, errorResponse)
                     }
 
@@ -1593,12 +1491,10 @@ class ShoffreeProvider : MainAPI() {
                         
                         if (urlLower.contains(".m3u8") || urlLower.contains(".mp4")) {
                             if (!urlLower.contains(".gif") && !urlLower.contains(".png") && !urlLower.contains(".jpg")) {
-                                println("ShoffreeProvider: WebView intercepted media: $requestUrl")
                                 probe.post(requestUrl)
                             } else {
                                 val muParam = request.url.getQueryParameter("mu")
                                 if (muParam != null && (muParam.contains(".m3u8", true) || muParam.contains(".mp4", true))) {
-                                    println("ShoffreeProvider: WebView intercepted mu media: $muParam")
                                     probe.post(muParam)
                                 }
                             }
@@ -1618,14 +1514,12 @@ class ShoffreeProvider : MainAPI() {
         }
         
         if (webView != null) {
-            println("ShoffreeProvider: WebView extraction succeeded, cleaning up WebView.")
             Handler(Looper.getMainLooper()).post {
                 runCatching { webView.stopLoading() }
                 runCatching { webView.destroy() }
             }
             return@withTimeoutOrNull true
         } else {
-            println("ShoffreeProvider: WebView extraction failed or timed out after 20 seconds.")
         }
         return@withTimeoutOrNull false
     } ?: false
@@ -1633,7 +1527,6 @@ class ShoffreeProvider : MainAPI() {
     class ShoffreeProbe(private val onUrl: (String) -> Unit) {
         @android.webkit.JavascriptInterface
         fun post(url: String) {
-            println("ShoffreeProvider: JS Probe intercepted URL: $url")
             onUrl(url)
         }
     }
