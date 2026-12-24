@@ -22,6 +22,7 @@ import android.util.Log
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -41,8 +42,10 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
+import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -112,6 +115,102 @@ class CimaNowProvider : MainAPI() {
     // on the tokenized watching URL.
 
     private val gateTag = "CimaNowGate"
+
+    // Injected into every HTML page of the gate domain. The page's link-resolution
+    // flow uses XHR POSTs (get-link.php), and shouldInterceptRequest cannot access a
+    // POST body. So POSTs to get-link.php are routed through the CimaGate JS bridge,
+    // which performs them from Kotlin with a browser UA and shared cookies.
+    private val gateHookJs = """<script>(function(){
+if (window.__cimaGateHooked) return;
+window.__cimaGateHooked = true;
+var pending = {};
+var seq = 1;
+function fire(xhr, type) {
+  try {
+    var ev;
+    try { ev = new Event(type); } catch (e) { ev = document.createEvent('Event'); ev.initEvent(type, false, false); }
+    xhr.dispatchEvent(ev);
+  } catch (e) {}
+}
+window.__cimaNativeResolve = function(id, res) {
+  var entry = pending[id];
+  if (!entry) return;
+  delete pending[id];
+  var xhr = entry.xhr;
+  var st = xhr.__cimaState;
+  if (!st) return;
+  st.status = (res && typeof res.status === 'number') ? res.status : 0;
+  st.statusText = (res && res.statusText) ? String(res.statusText) : '';
+  st.body = (res && res.body != null) ? String(res.body) : '';
+  st.headers = (res && res.headers) || {};
+  st.readyState = 4;
+  fire(xhr, 'readystatechange');
+  if (st.status >= 200 && st.status < 300) fire(xhr, 'load');
+  else fire(xhr, 'error');
+  fire(xhr, 'loadend');
+};
+var proto = window.XMLHttpRequest && window.XMLHttpRequest.prototype;
+if (!proto) return;
+var origOpen = proto.open;
+var origSetHeader = proto.setRequestHeader;
+var origSend = proto.send;
+proto.open = function(method, url, async, user, pass) {
+  this.__cimaMethod = String(method || 'GET').toUpperCase();
+  this.__cimaUrl = String(url || '');
+  this.__cimaHeaders = {};
+  return origOpen.apply(this, arguments);
+};
+proto.setRequestHeader = function(k, v) {
+  if (!this.__cimaHeaders) this.__cimaHeaders = {};
+  this.__cimaHeaders[k] = v;
+  return origSetHeader.apply(this, arguments);
+};
+proto.send = function(body) {
+  var method = this.__cimaMethod || 'GET';
+  var rawUrl = this.__cimaUrl || '';
+  var fullUrl = rawUrl;
+  try { fullUrl = new URL(rawUrl, location.href).href; } catch (e) {}
+  var isGatePost = method === 'POST' && fullUrl.indexOf('freex2line.online') >= 0 && fullUrl.indexOf('get-link.php') >= 0;
+  if (!isGatePost) return origSend.apply(this, arguments);
+  var xhr = this;
+  var st = { readyState: 1, status: 0, statusText: '', body: '', headers: {} };
+  xhr.__cimaState = st;
+  function def(name, getter) {
+    try { Object.defineProperty(xhr, name, { get: getter, configurable: true }); } catch (e) {}
+  }
+  def('readyState', function(){ return st.readyState; });
+  def('status', function(){ return st.status; });
+  def('statusText', function(){ return st.statusText; });
+  def('responseText', function(){ return st.body; });
+  def('response', function(){ return st.body; });
+  try {
+    xhr.getAllResponseHeaders = function(){
+      var out = '';
+      for (var k in st.headers) { if (st.headers.hasOwnProperty(k)) out += k + ': ' + st.headers[k] + '\r\n'; }
+      return out;
+    };
+    xhr.getResponseHeader = function(name){
+      if (st.headers[name] != null) return st.headers[name];
+      var lower = String(name).toLowerCase();
+      for (var k in st.headers) { if (st.headers.hasOwnProperty(k) && k.toLowerCase() === lower) return st.headers[k]; }
+      return null;
+    };
+    xhr.abort = function(){};
+    xhr.overrideMimeType = function(){};
+  } catch (e) {}
+  var id = seq++;
+  pending[id] = { xhr: xhr };
+  try {
+    if (window.CimaGate && window.CimaGate.request) {
+      window.CimaGate.request(id, method, fullUrl, JSON.stringify(xhr.__cimaHeaders || {}), body == null ? '' : String(body));
+    } else {
+      window.__cimaNativeResolve(id, { status: 0, statusText: '', body: '', headers: {} });
+    }
+  } catch (e) {
+    window.__cimaNativeResolve(id, { status: 0, statusText: '', body: '', headers: {} });
+  }
+};
+})();</script>"""
     private val gateMutex = Mutex()
     private var lastGateCancel = 0L
 
@@ -152,7 +251,9 @@ class CimaNowProvider : MainAPI() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private suspend fun showGateDialog(gateUrl: String): String? = withContext(Dispatchers.Main) {
-        val activity = CommonActivity.activity ?: return@withContext null
+        val activity = CommonActivity.activity
+        Log.d(gateTag, "showGateDialog: activity=$activity")
+        if (activity == null) return@withContext null
         return@withContext suspendCancellableCoroutine { cont ->
             val finished = AtomicBoolean(false)
             var pollCount = 0
@@ -170,6 +271,85 @@ class CimaNowProvider : MainAPI() {
 
             val handler = Handler(Looper.getMainLooper())
             val dialog = Dialog(activity)
+            // Capture on the main thread: WebView methods throw if called from
+            // shouldInterceptRequest's background thread.
+            val gateUserAgent = webView.settings.userAgentString ?: ""
+
+            // Native side of the injected XHR hook: performs the page's POSTs with a
+            // browser UA and the WebView's cookies, then resolves the JS side.
+            webView.addJavascriptInterface(object {
+                @JavascriptInterface
+                fun request(reqId: Int, method: String, url: String, headersJson: String, body: String) {
+                    Thread {
+                        var status = 0
+                        var statusText = ""
+                        var respBody = ""
+                        val respHeaders = JSONObject()
+                        try {
+                            val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                            conn.connectTimeout = 20000
+                            conn.readTimeout = 20000
+                            conn.instanceFollowRedirects = false
+                            conn.requestMethod = method
+                            conn.setRequestProperty("User-Agent", gateUserAgent)
+                            conn.setRequestProperty("Accept", "application/json, text/javascript, */*; q=0.01")
+                            conn.setRequestProperty("Accept-Language", "ar,en-US;q=0.9,en;q=0.8")
+                            if (headersJson.isNotBlank()) {
+                                val hdrs = JSONObject(headersJson)
+                                hdrs.keys().forEach { key ->
+                                    val k = key
+                                    val v = hdrs.optString(k)
+                                    if (v.isNotBlank() &&
+                                        !k.equals("Cookie", true) && !k.equals("User-Agent", true) &&
+                                        !k.equals("Content-Length", true) && !k.equals("Host", true) &&
+                                        !k.startsWith("Sec-", true)
+                                    ) conn.setRequestProperty(k, v)
+                                }
+                            }
+                            CookieManager.getInstance().getCookie(url)?.let { conn.setRequestProperty("Cookie", it) }
+                            if (!method.equals("GET", true) && !method.equals("HEAD", true)) {
+                                conn.doOutput = true
+                                if (conn.getRequestProperty("Content-Type") == null) {
+                                    conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
+                                }
+                                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                            }
+                            status = conn.responseCode
+                            statusText = conn.responseMessage ?: ""
+                            conn.headerFields.forEach { (k, values) ->
+                                if (k != null) {
+                                    if (k.equals("Set-Cookie", true)) {
+                                        values.forEach { v ->
+                                            runCatching { CookieManager.getInstance().setCookie(url, v) }
+                                        }
+                                    }
+                                    respHeaders.put(k, values.joinToString(", "))
+                                }
+                            }
+                            val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+                            respBody = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                            conn.disconnect()
+                            Log.d(gateTag, "bridge $method $url => $status len=${respBody.length}")
+                        } catch (e: Exception) {
+                            Log.e(gateTag, "bridge failed $method $url: ${e.message}")
+                        }
+                        try {
+                            val res = JSONObject().apply {
+                                put("status", status)
+                                put("statusText", statusText)
+                                put("body", respBody)
+                                put("headers", respHeaders)
+                            }.toString()
+                            val js = "window.__cimaNativeResolve(" + reqId + ", JSON.parse(" + JSONObject.quote(res) + "));"
+                            handler.post {
+                                if (!finished.get()) webView.evaluateJavascript(js, null)
+                            }
+                        } catch (e: Exception) {
+                            Log.e(gateTag, "bridge resolve failed: ${e.message}")
+                        }
+                    }.start()
+                }
+            }, "CimaGate")
 
             fun tokenFrom(url: String?): String? {
                 if (url == null) return null
@@ -242,40 +422,117 @@ class CimaNowProvider : MainAPI() {
                  * is handed back to the WebView. Cookies are shared with CookieManager.
                  */
                 override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                    val u = request?.url?.toString() ?: return null
-                    if (!u.contains("freex2line.online")) return null
+                    val originalUrl = request?.url?.toString() ?: return null
+                    if (!originalUrl.contains("freex2line.online")) return null
                     return try {
-                        val conn = java.net.URL(u).openConnection() as java.net.HttpURLConnection
-                        conn.connectTimeout = 20000
-                        conn.readTimeout = 20000
-                        conn.instanceFollowRedirects = false
-                        conn.setRequestProperty("User-Agent", view?.settings?.userAgentString ?: "")
-                        conn.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
-                        conn.setRequestProperty("Accept-Language", "ar,en-US;q=0.9,en;q=0.8")
-                        request.requestHeaders.forEach { (k, v) ->
-                            if (!k.equals("Cookie", true) && !k.equals("User-Agent", true) &&
-                                !k.startsWith("Sec-CH", true) && !k.startsWith("Sec-Fetch", true)
-                            ) conn.setRequestProperty(k, v)
-                        }
-                        CookieManager.getInstance().getCookie(u)?.let { conn.setRequestProperty("Cookie", it) }
+                        var currentUrl = originalUrl
+                        var hops = 0
+                        var code = 0
+                        var originalReferer: String? = null
+                        var conn: java.net.HttpURLConnection? = null
+                        // Follow redirects ourselves: the WebView does not re-enter
+                        // shouldInterceptRequest for HTTP redirects and would hit
+                        // Cloudflare with its own WebView client hints.
+                        while (hops < 6) {
+                            val c = java.net.URL(currentUrl).openConnection() as java.net.HttpURLConnection
+                            c.connectTimeout = 20000
+                            c.readTimeout = 20000
+                            c.instanceFollowRedirects = false
+                            c.setRequestProperty("User-Agent", gateUserAgent)
+                            c.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
+                            c.setRequestProperty("Accept-Language", "ar,en-US;q=0.9,en;q=0.8")
+                            if (hops == 0) {
+                                request.requestHeaders.forEach { (k, v) ->
+                                    if (!k.equals("Cookie", true) && !k.equals("User-Agent", true) &&
+                                        !k.equals("Host", true) && !k.equals("Accept-Encoding", true) &&
+                                        !k.startsWith("Sec-CH", true) && !k.startsWith("Sec-Fetch", true)
+                                    ) c.setRequestProperty(k, v)
+                                }
+                                originalReferer = c.getRequestProperty("Referer")
+                            } else if (!originalReferer.isNullOrBlank()) {
+                                // Keep the original Referer across redirect hops: the gate
+                                // only serves the player page when Referer is redirectingfree.
+                                c.setRequestProperty("Referer", originalReferer)
+                            }
+                            CookieManager.getInstance().getCookie(currentUrl)?.let { c.setRequestProperty("Cookie", it) }
 
-                        val code = conn.responseCode
-                        Log.d(gateTag, "proxy $u -> $code")
-                        conn.headerFields["Set-Cookie"]?.forEach { c ->
-                            runCatching { CookieManager.getInstance().setCookie(u, c) }
+                            code = c.responseCode
+                            // Persist cookies for this exact URL (CookieManager matches by host/path).
+                            c.headerFields.forEach { (k, values) ->
+                                if (k != null && k.equals("Set-Cookie", true)) {
+                                    values.forEach { v ->
+                                        runCatching { CookieManager.getInstance().setCookie(currentUrl, v) }
+                                    }
+                                }
+                            }
+
+                            if (code in 300..308) {
+                                val location = c.getHeaderField("Location")
+                                    ?: c.headerFields.entries.firstOrNull { it.key.equals("Location", true) }
+                                        ?.value?.firstOrNull()
+                                c.disconnect()
+                                if (location.isNullOrBlank()) {
+                                    Log.e(gateTag, "proxy redirect without Location for $currentUrl ($code)")
+                                    return null
+                                }
+                                val next = java.net.URL(java.net.URL(currentUrl), location).toString()
+                                Log.d(gateTag, "proxy redirect $currentUrl ($code) -> $next")
+                                currentUrl = next
+                                hops++
+                                continue
+                            }
+                            conn = c
+                            break
                         }
-                        val stream = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                        val c = conn ?: return null
+                        Log.d(gateTag, "proxy $originalUrl -> $currentUrl => $code")
+                        val stream = (if (code in 200..299) c.inputStream else c.errorStream)
                             ?: return null
-                        val mime = conn.contentType?.substringBefore(";")?.trim() ?: "text/html"
-                        val charset = Regex("""charset=([^\s;]+)""").find(conn.contentType ?: "")
+                        val mime = c.contentType?.substringBefore(";")?.trim() ?: "text/html"
+                        val charset = Regex("""charset=([^\s;]+)""").find(c.contentType ?: "")
                             ?.groupValues?.get(1) ?: "UTF-8"
-                        val headers = conn.headerFields.filterKeys { it != null }
+                        val headers = c.headerFields.filterKeys { it != null }
                             .mapValues { (_, v) -> v.joinToString(", ") }
-                        WebResourceResponse(mime, charset, code, conn.responseMessage ?: "OK", headers, stream)
+                            .toMutableMap()
+                        val isHtml = mime.contains("html", true)
+                        if (isHtml) {
+                            val original = stream.use { it.readBytes().toString(Charsets.UTF_8) }
+                            val injected = Regex("(?i)<head[^>]*>").find(original)?.let { m ->
+                                original.substring(0, m.range.last + 1) + gateHookJs + original.substring(m.range.last + 1)
+                            } ?: (gateHookJs + original)
+                            headers.keys.filter {
+                                it.equals("Content-Length", true) ||
+                                    it.equals("Transfer-Encoding", true) ||
+                                    it.equals("Content-Encoding", true)
+                            }.forEach { headers.remove(it) }
+                            val bytes = injected.toByteArray(Charsets.UTF_8)
+                            return WebResourceResponse(mime, "UTF-8", code, c.responseMessage ?: "OK", headers, ByteArrayInputStream(bytes))
+                        }
+                        WebResourceResponse(mime, charset, code, c.responseMessage ?: "OK", headers, stream)
                     } catch (e: Exception) {
-                        Log.e(gateTag, "proxy failed for $u: ${e.message}")
+                        Log.e(gateTag, "proxy failed for $originalUrl: ${e.message}")
                         null
                     }
+                }
+
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    val u = request?.url?.toString() ?: return false
+                    val token = tokenFrom(u)
+                    if (token != null) {
+                        finishToken(token)
+                        return true
+                    }
+                    return false
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                    val token = tokenFrom(url)
+                    if (token != null) {
+                        finishToken(token)
+                        return true
+                    }
+                    return false
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
@@ -325,6 +582,26 @@ class CimaNowProvider : MainAPI() {
                     val token = tokenFrom(gateLastUrl)
                     if (pollCount % 5 == 1) {
                         Log.d(gateTag, "poll #$pollCount: lastUrl=$gateLastUrl")
+                    }
+                    if (pollCount % 3 == 1) {
+                        webView.evaluateJavascript(
+                            "(function(){var b=document.getElementById('downloadbtn');" +
+                                "if(!b)return 'NOBTN';" +
+                                "var r=b.getAttribute('data-link-ready');" +
+                                "var auto=false;" +
+                                "if(r==='1' && !window.__cimaAutoClicked){window.__cimaAutoClicked=true;auto=true;try{b.click();}catch(e){}}" +
+                                "return JSON.stringify({clicked:auto,ready:r," +
+                                "href:b.getAttribute('href'),abs:b.href," +
+                                "attrs:Array.prototype.map.call(b.attributes,function(a){return a.name+'='+a.value}).join(' | ')});})()"
+                        ) { raw ->
+                            if (raw != null && raw != "NOBTN" && raw != "null") {
+                                Log.d(gateTag, "btn state: $raw")
+                                val unescaped = raw.replace("\\/", "/").replace("\\u003d", "=").replace("\\u0026", "&")
+                                val found = Regex("""https?://cimanow\.[a-z]+/\S*watching/?\?token=[a-f0-9]+""")
+                                    .find(unescaped)?.value
+                                if (found != null) finishToken(found)
+                            }
+                        }
                     }
                     if (token != null) {
                         finishToken(token)
@@ -681,6 +958,7 @@ class CimaNowProvider : MainAPI() {
             if (watchTokenUrl == null) {
                 val gateBtn = mainDoc.selectFirst("a.shine, a[href*='freex2line'], a[href*='loadon']")
                 val gateUrl = gateBtn?.attr("href")?.trim()
+                Log.d(gateTag, "loadLinks: url=$mainPageUrl len=${mainDoc.html().length} gate=$gateUrl")
 
                 if (!gateUrl.isNullOrBlank()) {
                     // Interactive WebView: the gate needs a Turnstile captcha and then
