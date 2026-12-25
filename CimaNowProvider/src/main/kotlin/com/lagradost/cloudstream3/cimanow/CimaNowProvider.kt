@@ -170,7 +170,7 @@ proto.send = function(body) {
   var rawUrl = this.__cimaUrl || '';
   var fullUrl = rawUrl;
   try { fullUrl = new URL(rawUrl, location.href).href; } catch (e) {}
-  var isGatePost = method === 'POST' && fullUrl.indexOf('freex2line.online') >= 0 && fullUrl.indexOf('get-link.php') >= 0;
+  var isGatePost = method === 'POST' && fullUrl.indexOf('get-link.php') >= 0;
   if (!isGatePost) return origSend.apply(this, arguments);
   var xhr = this;
   var st = { readyState: 1, status: 0, statusText: '', body: '', headers: {} };
@@ -220,10 +220,25 @@ proto.send = function(body) {
     @Volatile
     private var gateLastUrl: String? = null
 
+    @Volatile
+    private var lastGateUa: String? = null
+
+    @Volatile
+    private var lastGateReferer: String? = null
+
     // Generous limit while the user solves the gate captcha.
     override val loadLinksTimeoutMs: Long? = 10 * 60 * 1000
 
-    private val tokenUrlRegex = Regex("""cimanow\.[a-z]+/.+watching/?\?token=""", RegexOption.IGNORE_CASE)
+    private val tokenUrlRegex = Regex("""https?://[^/]+/.+watching/?\?token=""", RegexOption.IGNORE_CASE)
+
+    private fun extractGateHost(url: String?): String? {
+        if (url.isNullOrBlank()) return null
+        return runCatching {
+            val host = java.net.URL(url).host.lowercase()
+            val parts = host.split(".")
+            if (parts.size >= 2) parts.takeLast(2).joinToString(".") else host
+        }.getOrNull()
+    }
 
     private fun isGateWebViewAlive(): Boolean {
         val wv = gateWebView ?: return false
@@ -274,6 +289,8 @@ proto.send = function(body) {
             // Capture on the main thread: WebView methods throw if called from
             // shouldInterceptRequest's background thread.
             val gateUserAgent = webView.settings.userAgentString ?: ""
+            lastGateUa = gateUserAgent
+            val gateBaseDomain = extractGateHost(gateUrl)
 
             // Native side of the injected XHR hook: performs the page's POSTs with a
             // browser UA and the WebView's cookies, then resolves the JS side.
@@ -423,7 +440,9 @@ proto.send = function(body) {
                  */
                 override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                     val originalUrl = request?.url?.toString() ?: return null
-                    if (!originalUrl.contains("freex2line.online")) return null
+                    val matchesGate = originalUrl.contains("freex2line.online") ||
+                        (gateBaseDomain != null && originalUrl.contains(gateBaseDomain, ignoreCase = true))
+                    if (!matchesGate) return null
                     return try {
                         var currentUrl = originalUrl
                         var hops = 0
@@ -961,6 +980,7 @@ proto.send = function(body) {
                 Log.d(gateTag, "loadLinks: url=$mainPageUrl len=${mainDoc.html().length} gate=$gateUrl")
 
                 if (!gateUrl.isNullOrBlank()) {
+                    lastGateReferer = gateUrl
                     // Interactive WebView: the gate needs a Turnstile captcha and then
                     // redirects to the tokenized watching URL.
                     watchTokenUrl = solveGate(gateUrl)
@@ -968,8 +988,22 @@ proto.send = function(body) {
             }
 
             val finalWatchUrl = watchTokenUrl ?: "$mainPageUrl/watching/"
-            val watchReferer = if (watchTokenUrl != null) "https://rm.freex2line.online/2020/02/blog-post.html/" else mainPageUrl
-            val watchHeaders = mapOf("Referer" to watchReferer, "User-Agent" to defaultHeaders["User-Agent"]!!)
+            val finalWatchOrigin = runCatching {
+                val u = java.net.URL(finalWatchUrl)
+                "${u.protocol}://${u.host}"
+            }.getOrDefault(mainUrl)
+            val effectiveUa = lastGateUa?.takeIf { it.isNotBlank() } ?: defaultHeaders["User-Agent"]!!
+            val watchReferer = if (watchTokenUrl != null) {
+                lastGateReferer?.takeIf { it.isNotBlank() } ?: "https://rm.freex2line.online/2020/02/blog-post.html/"
+            } else {
+                mainPageUrl
+            }
+            val watchCookies = runCatching { CookieManager.getInstance().getCookie(finalWatchUrl) }.getOrNull()
+            val watchHeaders = buildMap {
+                put("Referer", watchReferer)
+                put("User-Agent", effectiveUa)
+                if (!watchCookies.isNullOrBlank()) put("Cookie", watchCookies)
+            }
             
             val watchingRawText = app.get(finalWatchUrl, headers = watchHeaders).text
             // Attempt decryption of protected payload, otherwise fall back to standard decodeHtml
@@ -1014,18 +1048,20 @@ proto.send = function(body) {
                                         val sPostId = sParts[1]
                                         
                                         val ajaxUrl = if (coreToken.isNotBlank()) {
-                                            "$mainUrl/wp-content/themes/$themePath/core.php?action=switch&index=$serverId&id=$sPostId&token=$coreToken"
+                                            "$finalWatchOrigin/wp-content/themes/$themePath/core.php?action=switch&index=$serverId&id=$sPostId&token=$coreToken"
                                         } else {
-                                            "$mainUrl/wp-content/themes/$themePath/core.php?action=switch&index=$serverId&id=$sPostId"
+                                            "$finalWatchOrigin/wp-content/themes/$themePath/core.php?action=switch&index=$serverId&id=$sPostId"
                                         }
 
+                                        val ajaxHeaders = buildMap {
+                                            put("Referer", finalWatchUrl)
+                                            put("X-Requested-With", "XMLHttpRequest")
+                                            put("User-Agent", effectiveUa)
+                                            if (!watchCookies.isNullOrBlank()) put("Cookie", watchCookies)
+                                        }
                                         val response = app.get(
                                             ajaxUrl,
-                                            headers = mapOf(
-                                                "Referer" to finalWatchUrl,
-                                                "X-Requested-With" to "XMLHttpRequest",
-                                                "User-Agent" to defaultHeaders["User-Agent"]!!
-                                            )
+                                            headers = ajaxHeaders
                                         ).text
 
                                         val doc = Jsoup.parse(response)
@@ -1066,11 +1102,17 @@ proto.send = function(body) {
                                         val serverName = li.text().trim()
                                         if (serverId.isNotBlank()) {
                                             val ajaxUrl = if (coreToken.isNotBlank()) {
-                                                "$mainUrl/wp-content/themes/$themePath/core.php?action=switch&index=$serverId&id=$postId&token=$coreToken"
+                                                "$finalWatchOrigin/wp-content/themes/$themePath/core.php?action=switch&index=$serverId&id=$postId&token=$coreToken"
                                             } else {
-                                                "$mainUrl/wp-content/themes/$themePath/core.php?action=switch&index=$serverId&id=$postId"
+                                                "$finalWatchOrigin/wp-content/themes/$themePath/core.php?action=switch&index=$serverId&id=$postId"
                                             }
-                                            val response = app.get(ajaxUrl, headers = mapOf("Referer" to finalWatchUrl, "X-Requested-With" to "XMLHttpRequest")).text
+                                            val ajaxHeaders = buildMap {
+                                                put("Referer", finalWatchUrl)
+                                                put("X-Requested-With", "XMLHttpRequest")
+                                                put("User-Agent", effectiveUa)
+                                                if (!watchCookies.isNullOrBlank()) put("Cookie", watchCookies)
+                                            }
+                                            val response = app.get(ajaxUrl, headers = ajaxHeaders).text
                                             val doc = Jsoup.parse(response)
                                             val urlsToTry = doc.select("iframe[src]").map { it.attr("src") } +
                                                 listOfNotNull(Regex("""https://[^"']+cimanowtv\.com/e/[^"']+""").find(response)?.value)

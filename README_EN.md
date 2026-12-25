@@ -69,48 +69,57 @@ graph TD
 > **Status Check**: All providers listed below are fully functional and optimized, except for those specifically mentioned in the **Blocked / Not Working** section.
 
 ### ✅ Active & Optimized
-| Provider | Genre | Package Name |
-| :--- | :--- | :--- |
-| **ArabSeed** | Movies & Series | `com.lagradost.cloudstream3.arabseed` |
-| **Akwam** | General Entertainment | `com.lagradost.cloudstream3.akwam` |
-| **FaselHD** | Arabic & International | `com.lagradost.cloudstream3.faselhd` |
-| **Anime4up** | Anime & Movies | `com.lagradost.cloudstream3` |
-| **MovizLand** | Movies & Series | `com.lagradost.cloudstream3.movizlands` |
-| **Cima4U** | Movies & Series | `com.lagradost.cloudstream3.cima4u` |
-| **CimaClub** | Movies & Series | `com.lagradost.cloudstream3.cimaclub` |
-| **QisatTv** | Series & Story | `com.lagradost.cloudstream3.qisat` |
-| **Fushaar** | Movies & Series | `com.lagradost.cloudstream3.fushaar` |
-| **EgyBest** | Movies & Series | `com.lagradost.cloudstream3.egybest` |
-| **EgyDead** | Movies & Series | `com.lagradost.cloudstream3.egydead` |
-| **MyCima** | Movies & Series | `com.lagradost.cloudstream3.mycima` |
-| **Shahid4u** | Movies & Series | `com.lagradost.cloudstream3.shahid4u` |
-| **RistoAnime** | Dedicated Anime | `com.lagradost.cloudstream3.ristoanime` |
-| **Tuk Tuk Cinema** | Movies & Series | `com.lagradost.cloudstream3.tuk` |
-| **TopCinema** | Movies & Series | `com.lagradost.cloudstream3.topcinema` |
-| **Shoffree** | Movies & Series | `com.lagradost.cloudstream3.shoffree` |
-| **Alkawthar TV** | Series, Movies & Documentaries | `com.lagradost.cloudstream3.alkawthar` |
-| **GogoAnime** | Anime (Sub/Dub) | `com.lagradost.cloudstream3.gogoanime` |
+| Provider | Genre | Package Name | Status Notes |
+| :--- | :--- | :--- | :--- |
+| **ArabSeed** | Movies & Series | `com.lagradost.cloudstream3.arabseed` | Working |
+| **Akwam** | General Entertainment | `com.lagradost.cloudstream3.akwam` | Working |
+| **FaselHD** | Arabic & International | `com.lagradost.cloudstream3.faselhd` | Working (CloudStream) / Needs FlareSolverr on Stremio |
+| **Anime4up** | Anime & Movies | `com.lagradost.cloudstream3` | Working |
+| **MovizLand** | Movies & Series | `com.lagradost.cloudstream3.movizlands` | Series works / Movies: `upbom.cam` empty player & `playmogo` CF 403 |
+| **Cima4U** | Movies & Series | `com.lagradost.cloudstream3.cima4u` | Working (updated `/category/movies/`, `/series/`, `/anime/`) |
+| **CimaClub** | Movies & Series | `com.lagradost.cloudstream3.cimaclub` | Working (MixDrop fixed via `unpackPacker`) |
+| **QisatTv** | Series & Story | `com.lagradost.cloudstream3.qisat` | Working |
+| **Fushaar** | Movies & Series | `com.lagradost.cloudstream3.fushaar` | Movies work / Series: `w.shadwo.pro` domain parked |
+| **EgyBest** | Movies & Series | `com.lagradost.cloudstream3.egybest` | Working |
+| **EgyDead** | Movies & Series | `com.lagradost.cloudstream3.egydead` | Working |
+| **MyCima** | Movies & Series | `com.lagradost.cloudstream3.mycima` | Working |
+| **Shahid4u** | Movies & Series | `com.lagradost.cloudstream3.shahid4u` | Working |
+| **RistoAnime** | Dedicated Anime | `com.lagradost.cloudstream3.ristoanime` | Working |
+| **Tuk Tuk Cinema** | Movies & Series | `com.lagradost.cloudstream3.tuk` | Working |
+| **TopCinema** | Movies & Series | `com.lagradost.cloudstream3.topcinema` | Working |
+| **iFilmTV (AR / EN / FA)** | Series, Movies & Live | `com.lagradost.cloudstream3.ifilmtv` | Working |
+| **Shoffree** | Movies & Series | `com.lagradost.cloudstream3.shoffree` | Working (CloudStream) / Needs FlareSolverr on Stremio |
+| **GogoAnime** | Anime (Sub/Dub) | `com.lagradost.cloudstream3.gogoanime` | Working (CloudStream) |
 
 > [!NOTE]
-> **Fushaar**: Some posters may be missing. This is an issue with the source website, not the extension.
+> **Fushaar**: Some posters may be missing, and series episodes currently embed a parked domain (`w.shadwo.pro`). These are upstream website issues.
+> **MovizLand**: Movies currently link only to `upbom.cam` (empty `<video>` tag) and `playmogo.com` (Cloudflare `403`).
 
-### 🛠️ In Development (Coming Soon)
-- [ ] **Extra Sourced Providers** - `Movies & Series`
-> [!TIP]
-> **Have a suggestion?** If you'd like to see a specific website added as a provider, feel free to open an issue or reach out!
 ### 🚫 Blocked / Discontinued / Under Maintenance
 These providers are currently blocked, discontinued due to expired domains, or undergoing provider server maintenance.
 
 | Provider | Reason | Status |
 | :--- | :--- | :--- |
-| **GateAnime** | Domain expired and website discontinued with no alternative | `Disabled` |
+| **Alkawthar TV** | DNS failure / timeout (`alkawthartv.ir`) | `Unreachable` |
+| **WitAnime** | API route changed (`POST /sources` returns `404`) | `Under Maintenance` |
+| **GateAnime** | Domain expired / parked (`cdn-cgi/content`) | `Disabled` |
 | **Cima4u Forum** | Forum website shut down with no current alternative | `Disabled` |
-| **CimaNow** | Public player servers disabled / undergoing maintenance | `Under Maintenance` |
+| **CimaNow** | Cloudflare Turnstile / public player servers disabled | `Under Maintenance` |
 | **CimaLeek** | Turnstile protection and server system overhaul | `Under Maintenance` |
 | **AnimeBlkom** | Cloudflare Block | `Disabled` |
 | **FajerShow** | Cloudflare Block | `Disabled` |
 | **ShahidMBC** | Geo-blocked / DRM | `Disabled` |
 | **Animeiat** | Website Closed | `Disabled` |
+
+---
+
+## 🌐 Stremio Addon (`ArProv Stremio`)
+
+A live **Stremio addon** port of ArProv is also available, hosted on Cloudflare Workers with 17 registered providers (39 catalogs) and a built-in provider configurator:
+
+- **Configurator & One-Click Install:** [https://arabian.yamado.workers.dev/](https://arabian.yamado.workers.dev/)
+- **Direct Manifest URL:** `https://arabian.yamado.workers.dev/manifest.json`
+- **Current Version:** `v0.1.6`
 
 ---
 

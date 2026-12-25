@@ -69,51 +69,59 @@ graph TD
 > **تحقق من الحالة**: جميع الإضافات المذكورة أدناه تعمل بكامل طاقتها ومحسنة، باستثناء تلك المذكورة في قسم **المحظورة / غير العاملة**.
 
 ### ✅ نشطة ومحسنة
-| الإضافة | النوع | اسم الحزمة |
-| :--- | :--- | :--- |
-| **ArabSeed** | أفلام ومسلسلات | `com.lagradost.cloudstream3.arabseed` |
-| **Akwam** | ترفيه عام | `com.lagradost.cloudstream3.akwam` |
-| **FaselHD** | عربي وعالمي | `com.lagradost.cloudstream3.faselhd` |
-| **Anime4up** | أنمي وأفلام | `com.lagradost.cloudstream3` |
-| **MovizLand** | أفلام ومسلسلات | `com.lagradost.cloudstream3.movizlands` |
-| **Cima4U** | أفلام ومسلسلات | `com.lagradost.cloudstream3.cima4u` |
-| **CimaClub** | أفلام ومسلسلات | `com.lagradost.cloudstream3.cimaclub` |
-| **QisatTv** | مسلسلات وقصص | `com.lagradost.cloudstream3.qisat` |
-| **Fushaar** | أفلام ومسلسلات | `com.lagradost.cloudstream3.fushaar` |
-| **EgyBest** | أفلام ومسلسلات | `com.lagradost.cloudstream3.egybest` |
-| **EgyDead** | أفلام ومسلسلات | `com.lagradost.cloudstream3.egydead` |
-| **MyCima** | أفلام ومسلسلات | `com.lagradost.cloudstream3.mycima` |
-| **Shahid4u** | أفلام ومسلسلات | `com.lagradost.cloudstream3.shahid4u` |
-| **RistoAnime** | أنمي متخصص | `com.lagradost.cloudstream3.ristoanime` |
-| **Tuk Tuk Cinema** | أفلام ومسلسلات | `com.lagradost.cloudstream3.tuk` |
-| **TopCinema** | أفلام ومسلسلات | `com.lagradost.cloudstream3.topcinema` |
-| **iFilmTV (Arabic)** | أفلام ومسلسلات + بث مباشر | `com.lagradost.cloudstream3.ifilmtv` |
-| **iFilmTV (English)** | Series & Movies + Live | `com.lagradost.cloudstream3.ifilmtv` |
-| **iFilmTV (فارسی)** | سریال و فیلم + پخش زنده | `com.lagradost.cloudstream3.ifilmtv` |
-| **Alkawthar TV (قناة الكوثر)** | مسلسلات، أفلام، برامج دينية | `com.lagradost.cloudstream3.alkawthar` |
-| **GogoAnime** | أنمي (Sub/Dub) | `com.lagradost.cloudstream3.gogoanime` |
-| **Shoffree** | أفلام ومسلسلات | `com.lagradost.cloudstream3.shoffree` |
+| الإضافة | النوع | اسم الحزمة | ملاحظات الحالة |
+| :--- | :--- | :--- | :--- |
+| **ArabSeed** | أفلام ومسلسلات | `com.lagradost.cloudstream3.arabseed` | تعمل |
+| **Akwam** | ترفيه عام | `com.lagradost.cloudstream3.akwam` | تعمل |
+| **FaselHD** | عربي وعالمي | `com.lagradost.cloudstream3.faselhd` | تعمل (CloudStream) / تحتاج FlareSolverr في Stremio |
+| **Anime4up** | أنمي وأفلام | `com.lagradost.cloudstream3` | تعمل |
+| **MovizLand** | أفلام ومسلسلات | `com.lagradost.cloudstream3.movizlands` | المسلسلات تعمل / الأفلام: `upbom.cam` فارغ و `playmogo` محجوب بـ CF |
+| **Cima4U** | أفلام ومسلسلات | `com.lagradost.cloudstream3.cima4u` | تعمل (تم تحديث روابط `/category/movies/` و `/series/` و `/anime/`) |
+| **CimaClub** | أفلام ومسلسلات | `com.lagradost.cloudstream3.cimaclub` | تعمل (تم إصلاح MixDrop عبر `unpackPacker`) |
+| **QisatTv** | مسلسلات وقصص | `com.lagradost.cloudstream3.qisat` | تعمل |
+| **Fushaar** | أفلام ومسلسلات | `com.lagradost.cloudstream3.fushaar` | الأفلام تعمل / المسلسلات: نطاق `w.shadwo.pro` متوقف (parked) |
+| **EgyBest** | أفلام ومسلسلات | `com.lagradost.cloudstream3.egybest` | تعمل |
+| **EgyDead** | أفلام ومسلسلات | `com.lagradost.cloudstream3.egydead` | تعمل |
+| **MyCima** | أفلام ومسلسلات | `com.lagradost.cloudstream3.mycima` | تعمل |
+| **Shahid4u** | أفلام ومسلسلات | `com.lagradost.cloudstream3.shahid4u` | تعمل |
+| **RistoAnime** | أنمي متخصص | `com.lagradost.cloudstream3.ristoanime` | تعمل |
+| **Tuk Tuk Cinema** | أفلام ومسلسلات | `com.lagradost.cloudstream3.tuk` | تعمل |
+| **TopCinema** | أفلام ومسلسلات | `com.lagradost.cloudstream3.topcinema` | تعمل |
+| **iFilmTV (Arabic)** | أفلام ومسلسلات + بث مباشر | `com.lagradost.cloudstream3.ifilmtv` | تعمل |
+| **iFilmTV (English)** | Series & Movies + Live | `com.lagradost.cloudstream3.ifilmtv` | تعمل |
+| **iFilmTV (فارسی)** | سریال و فیلم + پخش زنده | `com.lagradost.cloudstream3.ifilmtv` | تعمل |
+| **GogoAnime** | أنمي (Sub/Dub) | `com.lagradost.cloudstream3.gogoanime` | تعمل (CloudStream) |
+| **Shoffree** | أفلام ومسلسلات | `com.lagradost.cloudstream3.shoffree` | تعمل (CloudStream) / تحتاج FlareSolverr في Stremio |
 
 > [!NOTE]
-> **Fushaar**: قد تفتقد بعض الملصقات. هذه مشكلة من الموقع المصدر وليس من الإضافة.
+> **Fushaar**: قد تفتقد بعض الملصقات، كما أن حلقات المسلسلات تشير حالياً إلى نطاق متوقف (`w.shadwo.pro`). هذه مشكلة من الموقع المصدر وليس من الإضافة.
+> **MovizLand**: الأفلام تعتمد حالياً على `upbom.cam` (مشغل فارغ) و `playmogo.com` (حماية Cloudflare 403).
 
-### 🛠️ قيد التطوير (قريباً)
-- [ ] **Extra Sourced Providers** - `أفلام ومسلسلات`
-> [!TIP]
-> **هل لديك اقتراح؟** إذا كنت ترغب في رؤية موقع معين مضافاً كإضافة، تفضل بفتح "Issue" أو تواصل معنا!
 ### 🚫 محظورة / متوقفة / تحت الصيانة
 هذه الإضافات متوقفة حالياً لانتهاء نطاقات مواقعها أو خضوع مشغلاتها للصيانة وتغيير الحمايات.
 
 | الإضافة | السبب | الحالة |
 | :--- | :--- | :--- |
-| **GateAnime** | توقف الموقع وانتهاء النطاق ولا يوجد بديل | `Disabled` |
+| **Alkawthar TV (قناة الكوثر)** | فشل DNS / انتهاء مهلة الاتصال (`alkawthartv.ir`) | `Unreachable` |
+| **WitAnime** | تغيير مسار API (`POST /sources` يعيد `404`) | `Under Maintenance` |
+| **GateAnime** | توقف الموقع وانتهاء النطاق (`cdn-cgi/content`) | `Disabled` |
 | **Cima4u Forum** | توقف المنتدى وموقعه القديم ولا يوجد بديل حالياً | `Disabled` |
-| **CimaNow** | توقف المشغلات العامة من الموقع (تحت الصيانة) | `Under Maintenance` |
+| **CimaNow** | حماية Cloudflare Turnstile / توقف المشغلات العامة (تحت الصيانة) | `Under Maintenance` |
 | **CimaLeek** | تغيير نظام السيرفرات وحماية Turnstile (تحت الصيانة) | `Under Maintenance` |
 | **AnimeBlkom** | حظر Cloudflare | `Disabled` |
 | **FajerShow** | حظر Cloudflare | `Disabled` |
 | **ShahidMBC** | حظر جغرافي / DRM | `Disabled` |
 | **Animeiat** | الموقع مغلق | `Disabled` |
+
+---
+
+## 🌐 إضافة Stremio (ArProv Stremio Addon)
+
+تتوفر أيضاً نسخة مباشرة لإضافة **Stremio** مستضافة على Cloudflare Workers وتضم 17 مصدراً (39 قائمة):
+
+- **صفحة الإعداد والتثبيت (اختيار المصادر):** [https://arabian.yamado.workers.dev/](https://arabian.yamado.workers.dev/)
+- **رابط Manifest المباشر:** `https://arabian.yamado.workers.dev/manifest.json`
+- **الإصدار الحالي:** `v0.1.6`
 
 ---
 

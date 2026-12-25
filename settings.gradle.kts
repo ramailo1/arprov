@@ -3,7 +3,6 @@ rootProject.name = "ArProv"
 val disabled = listOf<String>(
     "AnimeBlkomProvider",
     "AnimeiatProvider",
-    "FajerShowProvider",
     "ShahidMBCProvider"
 )
 
